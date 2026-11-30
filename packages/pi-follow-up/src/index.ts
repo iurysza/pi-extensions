@@ -28,7 +28,7 @@ function suggestionTool(count: number) {
       { suggestions: Type.Array(Type.String(), { minItems: count, maxItems: count }) },
       { additionalProperties: false },
     ),
-    constrainedSampling: { type: "json_schema" as const, strict: "require" as const },
+    constrainedSampling: { type: "json_schema" as const, strict: "prefer" as const },
   };
 }
 
