@@ -200,5 +200,9 @@
     "typebox": {
       "optional": true
     }
-  }
+  },
+  "bundleDependencies": [
+    "@hono/node-server",
+    "@modelcontextprotocol/sdk"
+  ]
 }
