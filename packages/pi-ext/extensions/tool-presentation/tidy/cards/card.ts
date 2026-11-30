@@ -334,7 +334,7 @@ export function buildToolBlock(
 	result: any,
 	opts: { isError?: boolean; isPartial?: boolean; expanded?: boolean; elapsedMs?: number; mode?: TidyMode; icons?: boolean } = {},
 ): string[] {
-	return renderCard({ spec: builtinSpec(name), args, result }, opts);
+	return renderCard({ spec: builtinSpec(name, args), args, result }, opts);
 }
 
 export interface CardModel { spec: CardSpec; args: CardArgs; result: CardResult }
