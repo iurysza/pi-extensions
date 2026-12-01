@@ -40,11 +40,16 @@ test("toAgyAuthError converts captured auth error into one clear sign-in instruc
 	assert.equal(toAgyAuthError({ code: -32000, message: "unknown session" }, "session/load"), null);
 });
 
-test("AuthNoticeGate notifies once until reset", () => {
+test("AuthNoticeGate notifies once until reset, and does not latch when notify returns false (N3)", () => {
 	const gate = new AuthNoticeGate();
 	const seen: string[] = [];
 
-	assert.equal(gate.report(AGY_SIGN_IN_INSTRUCTION, (m) => seen.push(m)), true);
+	// Before UI mounts (returns false): must not latch.
+	assert.equal(gate.report(AGY_SIGN_IN_INSTRUCTION, () => false), false);
+	assert.equal(gate.reported, false);
+
+	// Once UI mounts (delivers): latches and dedupes subsequent reports.
+	assert.equal(gate.report(AGY_SIGN_IN_INSTRUCTION, (m) => { seen.push(m); return true; }), true);
 	assert.equal(gate.report(AGY_SIGN_IN_INSTRUCTION, (m) => seen.push(m)), false);
 	assert.equal(seen.length, 1);
 	assert.equal(gate.reported, true);

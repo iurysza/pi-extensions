@@ -6,8 +6,12 @@
 // process group cleanly in `finally` so no `agy acp` process is ever orphaned.
 
 import { spawn, type ChildProcess } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import type { RefreshModelsContext } from "@earendil-works/pi-ai";
-import type { ProviderModelConfig } from "@earendil-works/pi-coding-agent";
+import { VERSION as PI_VERSION, type ProviderModelConfig } from "@earendil-works/pi-coding-agent";
+import { registerAcpProcess } from "./acp/process-registry.js";
 import { isAgyInstalled } from "./agy-install.js";
 import {
 	AgyAuthRequiredError,
@@ -16,6 +20,7 @@ import {
 	isAgyAuthError,
 	toAgyAuthError,
 } from "./auth.js";
+import { registerExitCleanup } from "./mcp-server.js";
 import {
 	getModelCacheTtlMs,
 	isModelCacheFresh,
@@ -35,6 +40,9 @@ import {
 } from "./models.js";
 
 const DEFAULT_DISCOVERY_TIMEOUT_MS = 12_000;
+/** Tighter startup budget for first-ever cold discovery so an offline or slow
+ *  network never stalls Pi startup for 12s. */
+export const DEFAULT_COLD_DISCOVERY_TIMEOUT_MS = 4_000;
 const SESSION_CLOSE_BUDGET_MS = 400;
 const KILL_ESCALATION_MS = 300;
 const MAX_LINE_BUFFER_BYTES = 4 * 1024 * 1024;
@@ -65,11 +73,14 @@ export interface AgyModelCatalogOptions {
 	cachePath?: string;
 	ttlMs?: number;
 	timeoutMs?: number;
+	coldTimeoutMs?: number;
 	env?: NodeJS.ProcessEnv;
 	now?: () => number;
 	isInstalled?: (binary: string) => boolean;
 	discover?: (opts: AcpDiscoveryOptions) => Promise<ParsedAcpCatalog>;
-	onAuthError?: (message: string) => void;
+	/** Return `false` when no live UI displayed the message so `AuthNoticeGate`
+	 *  stays armed for `session_start`'s `flushPendingAuthError`. */
+	onAuthError?: (message: string) => unknown;
 	log?: (event: string, data?: unknown, level?: "debug" | "info" | "warn" | "error") => void;
 }
 
@@ -93,7 +104,7 @@ export interface AgyModelCatalog {
 	/** Human-readable status for `/agy` and `/agy doctor`. */
 	statusSummary(): string;
 	/** Re-emit a pending auth error once UI becomes available (e.g. session_start). */
-	flushPendingAuthError(notify: (message: string) => void): boolean;
+	flushPendingAuthError(notify: (message: string) => unknown): boolean;
 }
 
 function makeAbortError(): Error {
@@ -147,16 +158,60 @@ export async function discoverAgyCatalogViaAcp(options: AcpDiscoveryOptions): Pr
 
 	const timeoutMs = options.timeoutMs ?? DEFAULT_DISCOVERY_TIMEOUT_MS;
 	const binArgs = [...(options.binArgs ?? DEFAULT_ACP_DISCOVERY_ARGS)];
-	const cwd = options.cwd ?? process.cwd();
+	// Run discovery in a neutral temp cwd unless explicitly overridden so agy
+	// never indexes or creates a conversation in the user's project workspace.
+	let ownedTempCwd: string | undefined;
+	const cwd = options.cwd ?? (ownedTempCwd = fs.mkdtempSync(path.join(os.tmpdir(), "agy-acp-probe-")));
+	const cleanupTempCwd = () => {
+		if (!ownedTempCwd) return;
+		const dir = ownedTempCwd;
+		ownedTempCwd = undefined;
+		try {
+			fs.rmSync(dir, { recursive: true, force: true });
+		} catch {
+			/* best effort */
+		}
+	};
 
-	const proc = spawn(options.binary, binArgs, {
-		cwd,
-		detached: process.platform !== "win32",
-		stdio: ["pipe", "pipe", "pipe"],
-		shell: false,
-		windowsHide: true,
-		env: options.env ?? process.env,
-	});
+	let proc: ChildProcess;
+	try {
+		proc = spawn(options.binary, binArgs, {
+			cwd,
+			detached: process.platform !== "win32",
+			stdio: ["pipe", "pipe", "pipe"],
+			shell: false,
+			windowsHide: true,
+			env: options.env ?? process.env,
+		});
+	} catch (err) {
+		cleanupTempCwd();
+		throw err;
+	}
+
+	let unregisterPid: (() => void) | undefined;
+	let unregisterExit: (() => void) | undefined;
+	const releaseProcessGuards = () => {
+		unregisterExit?.();
+		unregisterExit = undefined;
+		unregisterPid?.();
+		unregisterPid = undefined;
+	};
+	if (proc.pid != null) {
+		const childPid = proc.pid;
+		unregisterPid = registerAcpProcess(childPid, [
+			path.basename(options.binary),
+			...binArgs.slice(0, 1).filter((a) => !a.startsWith("-")),
+		]);
+		unregisterExit = registerExitCleanup(() => {
+			try {
+				process.kill(process.platform === "win32" ? childPid : -childPid, "SIGKILL");
+			} catch {
+				/* already gone */
+			}
+			unregisterPid?.();
+			cleanupTempCwd();
+		});
+	}
 
 	let nextId = 1;
 	let stdoutBuf = "";
@@ -230,6 +285,7 @@ export async function discoverAgyCatalogViaAcp(options: AcpDiscoveryOptions): Pr
 	});
 	proc.on("exit", (code, signal) => {
 		closed = true;
+		releaseProcessGuards();
 		const detail = stderrTail.trim();
 		rejectAll(
 			new Error(
@@ -268,7 +324,7 @@ export async function discoverAgyCatalogViaAcp(options: AcpDiscoveryOptions): Pr
 			"initialize",
 			{
 				protocolVersion: 1,
-				clientInfo: { name: "pi", version: "1.5.2" },
+				clientInfo: { name: "pi", version: PI_VERSION || "unknown" },
 				clientCapabilities: {
 					fs: { readTextFile: false, writeTextFile: false },
 					terminal: false,
@@ -308,6 +364,8 @@ export async function discoverAgyCatalogViaAcp(options: AcpDiscoveryOptions): Pr
 			/* ignore */
 		}
 		killChildProcessGroup(proc);
+		releaseProcessGuards();
+		cleanupTempCwd();
 	}
 }
 
@@ -348,14 +406,14 @@ export function createAgyModelCatalog(options: AgyModelCatalogOptions): AgyModel
 
 	const effectiveTtlMs = () => options.ttlMs ?? getModelCacheTtlMs(env);
 
-	const runDiscovery = async (signal?: AbortSignal): Promise<ProviderModelConfig[]> => {
+	const runDiscovery = async (signal?: AbortSignal, timeoutOverrideMs?: number): Promise<ProviderModelConfig[]> => {
 		try {
 			const parsed = await discover({
 				binary: options.binary,
 				binArgs: options.binArgs,
 				cwd: options.cwd,
 				env,
-				timeoutMs: options.timeoutMs,
+				timeoutMs: timeoutOverrideMs ?? options.timeoutMs,
 				signal,
 				log: options.log,
 			});
@@ -414,7 +472,7 @@ export function createAgyModelCatalog(options: AgyModelCatalogOptions): AgyModel
 	};
 
 	const refresh = async (
-		opts: { force?: boolean; allowNetwork?: boolean; signal?: AbortSignal } = {},
+		opts: { force?: boolean; allowNetwork?: boolean; signal?: AbortSignal; timeoutMs?: number } = {},
 	): Promise<ProviderModelConfig[]> => {
 		const allowNetwork = opts.allowNetwork ?? true;
 		const force = opts.force ?? false;
@@ -437,7 +495,7 @@ export function createAgyModelCatalog(options: AgyModelCatalogOptions): AgyModel
 			return inFlight;
 		}
 
-		const pendingRun = runDiscovery(opts.signal).finally(() => {
+		const pendingRun = runDiscovery(opts.signal, opts.timeoutMs).finally(() => {
 			if (inFlight === pendingRun) inFlight = null;
 		});
 		inFlight = pendingRun;
@@ -453,9 +511,11 @@ export function createAgyModelCatalog(options: AgyModelCatalogOptions): AgyModel
 		if (env.PI_OFFLINE !== undefined || !isInstalled(options.binary)) {
 			return entries;
 		}
-		// First-ever run with no cache: populate once so interactive /model,
-		// --list-models, and --model agy/<id> all work without a Pi restart.
-		await refresh({ force: true, allowNetwork: true });
+		// First-ever run with no cache: populate once with a tight 4s startup
+		// bound so interactive /model, --list-models, and --model agy/<id> work
+		// without a Pi restart while never stalling startup for 12s offline.
+		const coldTimeoutMs = options.coldTimeoutMs ?? options.timeoutMs ?? DEFAULT_COLD_DISCOVERY_TIMEOUT_MS;
+		await refresh({ force: true, allowNetwork: true, timeoutMs: coldTimeoutMs });
 		return entries;
 	};
 
@@ -480,7 +540,7 @@ export function createAgyModelCatalog(options: AgyModelCatalogOptions): AgyModel
 		return `${entries.length} cached (ACP)`;
 	};
 
-	const flushPendingAuthError = (notify: (message: string) => void): boolean => {
+	const flushPendingAuthError = (notify: (message: string) => unknown): boolean => {
 		if (!lastAuthError) return false;
 		return authGate.report(lastAuthError, notify);
 	};

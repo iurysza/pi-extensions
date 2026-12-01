@@ -7,10 +7,16 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "vitest";
 import type { RefreshModelsContext } from "@earendil-works/pi-ai";
+import { VERSION as PI_VERSION } from "@earendil-works/pi-coding-agent";
 import { AcpDriver } from "../src/acp/driver.js";
+import { acpPidDir } from "../src/acp/process-registry.js";
 import { AGY_SIGN_IN_INSTRUCTION, AgyAuthRequiredError } from "../src/auth.js";
 import { DEFAULT_MODEL_CACHE_TTL_MS, readModelCache, writeModelCache } from "../src/model-cache.js";
-import { createAgyModelCatalog, discoverAgyCatalogViaAcp } from "../src/model-discovery.js";
+import {
+	createAgyModelCatalog,
+	DEFAULT_COLD_DISCOVERY_TIMEOUT_MS,
+	discoverAgyCatalogViaAcp,
+} from "../src/model-discovery.js";
 import { parseAcpCatalog } from "../src/models.js";
 import {
 	AGY_1_5_21_AUTH_REQUIRED_ERROR,
@@ -378,4 +384,283 @@ test("mid-session model and thinking switches apply via session/set_config_optio
 	} finally {
 		await driver.close("shutdown");
 	}
+});
+
+test("N3: cold-start signed-out notice is not swallowed before UI mounts and reaches session_start", async () => {
+	const cachePath = path.join(tempDir(), "models-cache.json");
+	let uiMounted = false;
+	const uiToasts: string[] = [];
+
+	const catalog = createAgyModelCatalog({
+		binary: "agy",
+		cachePath,
+		isInstalled: () => true,
+		onAuthError: (msg) => {
+			if (!uiMounted) return false;
+			uiToasts.push(msg);
+			return true;
+		},
+		discover: async () => {
+			throw new AgyAuthRequiredError();
+		},
+	});
+
+	// Cold start before session_start: activeUi is null, so onAuthError returns false.
+	await catalog.loadInitial();
+	assert.equal(uiToasts.length, 0);
+	assert.equal(catalog.lastAuthError, AGY_SIGN_IN_INSTRUCTION);
+
+	// Now session_start runs with a live UI: flushPendingAuthError MUST deliver once.
+	uiMounted = true;
+	assert.equal(
+		catalog.flushPendingAuthError((msg) => {
+			uiToasts.push(msg);
+			return true;
+		}),
+		true,
+	);
+	assert.deepEqual(uiToasts, [AGY_SIGN_IN_INSTRUCTION]);
+	// Subsequent flush is deduped.
+	assert.equal(catalog.flushPendingAuthError((msg) => uiToasts.push(msg)), false);
+	assert.equal(uiToasts.length, 1);
+});
+
+test("N4: auth error on session/load fails immediately without onSessionLoadFailed or session/new", async () => {
+	const dir = tempDir("agy-load-auth-");
+	const logPath = path.join(dir, "rpc.log");
+	const serverPath = path.join(dir, "auth-load-server.mjs");
+	fs.writeFileSync(
+		serverPath,
+		`
+import fs from "node:fs";
+import readline from "node:readline";
+const logPath = ${JSON.stringify(logPath)};
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+rl.on("line", (line) => {
+	if (!line.trim()) return;
+	fs.appendFileSync(logPath, line + "\\n");
+	const msg = JSON.parse(line);
+	if (msg.method === "initialize") {
+		send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+		return;
+	}
+	if (msg.method === "session/load") {
+		send({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "Authentication required" } });
+		return;
+	}
+	if (msg.method === "session/new") {
+		send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "should-not-happen", configOptions: [] } });
+	}
+});
+`,
+		"utf8",
+	);
+
+	const driver = new AcpDriver({
+		bin: process.execPath,
+		binArgs: [serverPath],
+		isolateHome: false,
+	});
+	let loadFailedHookCalled = false;
+	try {
+		const h = await driver.run({
+			model: "gemini-4-neon",
+			effort: "high",
+			cwd: dir,
+			mode: "accept-edits",
+			skipPermissions: true,
+			conversationId: "existing-session-123",
+			prompt: "hello",
+			onSessionLoadFailed: () => {
+				loadFailedHookCalled = true;
+				return undefined;
+			},
+		});
+		const outcome = await h.outcome;
+		assert.equal(outcome.status, "ERROR");
+		assert.equal(outcome.error, AGY_SIGN_IN_INSTRUCTION);
+		assert.equal(loadFailedHookCalled, false);
+
+		const methods = fs
+			.readFileSync(logPath, "utf8")
+			.trim()
+			.split("\n")
+			.map((l) => (JSON.parse(l) as { method?: string }).method);
+		assert.deepEqual(methods, ["initialize", "session/load"]);
+	} finally {
+		await driver.close("shutdown");
+	}
+});
+
+test("N10: reused turn with unchanged model, effort, and mode sends zero session/set_config_option RPCs", async () => {
+	const dir = tempDir("agy-n10-skip-");
+	const fakeServer = path.resolve(import.meta.dirname, "helpers/fake-acp-server.mjs");
+	const logPath = path.join(dir, "driver-rpc.log");
+
+	const driver = new AcpDriver({
+		bin: process.execPath,
+		binArgs: [fakeServer],
+		extraEnv: { ACP_FAKE_LOG: logPath, ACP_FAKE_SCENARIO: "happy" },
+		isolateHome: false,
+	});
+
+	const readConfigRpcs = () =>
+		fs
+			.readFileSync(logPath, "utf8")
+			.trim()
+			.split("\n")
+			.map((l) => JSON.parse(l) as { method?: string; params?: Record<string, unknown> })
+			.filter((r) => r.method === "session/set_config_option")
+			.map((r) => ({ configId: r.params?.configId, value: r.params?.value }));
+
+	try {
+		// Turn 1: fresh session sets model, thought_level, mode.
+		const h1 = await driver.run({
+			model: "gemini-4-neon",
+			effort: "high",
+			cwd: dir,
+			mode: "accept-edits",
+			skipPermissions: true,
+			prompt: "turn 1",
+		});
+		const o1 = await h1.outcome;
+		assert.equal(o1.status, "OK");
+		const afterTurn1 = readConfigRpcs();
+		assert.equal(afterTurn1.length, 3);
+
+		// Turn 2: reused session with identical model, effort, mode -> ZERO new config RPCs.
+		const h2 = await driver.run({
+			model: "gemini-4-neon",
+			effort: "high",
+			cwd: dir,
+			mode: "accept-edits",
+			skipPermissions: true,
+			conversationId: o1.conversationId,
+			prompt: "turn 2",
+		});
+		const o2 = await h2.outcome;
+		assert.equal(o2.status, "OK");
+		assert.equal(readConfigRpcs().length, 3);
+
+		// Turn 3: change ONLY thought_level -> exactly 1 new config RPC.
+		const h3 = await driver.run({
+			model: "gemini-4-neon",
+			effort: "low",
+			cwd: dir,
+			mode: "accept-edits",
+			skipPermissions: true,
+			conversationId: o1.conversationId,
+			prompt: "turn 3",
+		});
+		const o3 = await h3.outcome;
+		assert.equal(o3.status, "OK");
+		const afterTurn3 = readConfigRpcs();
+		assert.equal(afterTurn3.length, 4);
+		assert.deepEqual(afterTurn3[3], { configId: "thought_level", value: "low" });
+	} finally {
+		await driver.close("shutdown");
+	}
+});
+
+test("N5: usageEstimate is resolved once per turn, not on every streamed delta", async () => {
+	const dir = tempDir("agy-n5-usage-");
+	const fakeServer = path.resolve(import.meta.dirname, "helpers/fake-acp-server.mjs");
+	let usageEstimateCalls = 0;
+
+	const driver = new AcpDriver({
+		bin: process.execPath,
+		binArgs: [fakeServer],
+		extraEnv: { ACP_FAKE_SCENARIO: "think" },
+		isolateHome: false,
+		usageEstimate: () => {
+			usageEstimateCalls++;
+			return "estimate";
+		},
+	});
+
+	try {
+		const h = await driver.run({
+			model: "gemini-4-neon",
+			effort: "high",
+			cwd: dir,
+			mode: "accept-edits",
+			skipPermissions: true,
+			prompt: "think and answer",
+		});
+		const o = await h.outcome;
+		assert.equal(o.status, "OK");
+		// "think" emits 2 thought chunks + 1 text chunk + initial estimate = 4 estimate points,
+		// yet usageEstimate() must be resolved exactly once for the whole turn.
+		assert.equal(usageEstimateCalls, 1);
+	} finally {
+		await driver.close("shutdown");
+	}
+});
+
+test("Fable discovery nit & N8 cold bound: neutral temp cwd, real Pi VERSION, pid registry cleanup, 4s cold timeout", async () => {
+	const { scriptPath, logPath } = makeFakeDiscoveryServer("ok");
+	const pidDir = acpPidDir();
+	const ownPids = () =>
+		fs.existsSync(pidDir) ? fs.readdirSync(pidDir).filter((f) => f.startsWith(`${process.pid}-`)) : [];
+
+	await discoverAgyCatalogViaAcp({
+		binary: process.execPath,
+		binArgs: [scriptPath],
+		// Omit cwd so discovery uses a neutral temp directory.
+		timeoutMs: 5_000,
+	});
+
+	const rpcs = fs
+		.readFileSync(logPath, "utf8")
+		.trim()
+		.split("\n")
+		.map((l) => JSON.parse(l) as { method?: string; params?: Record<string, unknown> });
+
+	const initParams = rpcs.find((r) => r.method === "initialize")?.params as {
+		clientInfo?: { name?: string; version?: string };
+	};
+	assert.equal(initParams?.clientInfo?.name, "pi");
+	assert.equal(initParams?.clientInfo?.version, PI_VERSION);
+
+	const newParams = rpcs.find((r) => r.method === "session/new")?.params as { cwd?: string };
+	assert.ok(newParams?.cwd && newParams.cwd !== process.cwd(), "discovery must not pass project cwd");
+	assert.equal(fs.existsSync(newParams.cwd), false, "neutral temp cwd must be cleaned up");
+
+	// Verify discovery registers a pid file while running and removes it on exit.
+	const hang = makeFakeDiscoveryServer("hang");
+	const ac = new AbortController();
+	let sawOwnPidDuringRun = false;
+	const probePromise = discoverAgyCatalogViaAcp({
+		binary: process.execPath,
+		binArgs: [hang.scriptPath],
+		timeoutMs: 5_000,
+		signal: ac.signal,
+	});
+	for (let i = 0; i < 40; i++) {
+		if (ownPids().length > 0) {
+			sawOwnPidDuringRun = true;
+			break;
+		}
+		await new Promise((r) => setTimeout(r, 10));
+	}
+	ac.abort();
+	await assert.rejects(() => probePromise);
+	assert.equal(sawOwnPidDuringRun, true, "discovery must register child pid in acp-pids while running");
+	assert.deepEqual(ownPids(), [], "discovery pid record must be cleaned up after exit");
+
+	// Verify cold loadInitial passes the tighter 4s bound by default.
+	let observedTimeout: number | undefined;
+	const catalog = createAgyModelCatalog({
+		binary: "agy",
+		cachePath: path.join(tempDir(), "models-cache.json"),
+		isInstalled: () => true,
+		discover: async (opts) => {
+			observedTimeout = opts.timeoutMs;
+			return parseAcpCatalog(AGY_1_5_21_INITIALIZE_RESULT, AGY_1_5_21_SESSION_NEW_RESULT);
+		},
+	});
+	await catalog.loadInitial();
+	assert.equal(observedTimeout, DEFAULT_COLD_DISCOVERY_TIMEOUT_MS);
+	assert.equal(DEFAULT_COLD_DISCOVERY_TIMEOUT_MS, 4_000);
 });

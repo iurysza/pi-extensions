@@ -161,10 +161,18 @@ test("native ACP home survives until the agy process exits", async () => {
 });
 
 describe("acp connection errors", () => {
-	test("auth errors point at the shared agy CLI sign-in", () => {
+	test("auth errors point at the shared agy CLI sign-in without saying restart pi (N4)", () => {
 		const translated = translateError("session/prompt", new JsonRpcResponseError({ code: -32000, message: "Authentication required" }));
 		assert.equal(translated.name, "AcpAuthError");
 		assert.match(translated.message, /Run agy in your terminal/);
+		assert.doesNotMatch(translated.message, /restart pi/i);
+	});
+
+	test("-32000 unknown session stays a JsonRpcResponseError and is not misclassified as AcpAuthError (N4)", () => {
+		const raw = new JsonRpcResponseError({ code: -32000, message: "unknown session" });
+		const translated = translateError("session/prompt", raw);
+		assert.equal(translated, raw);
+		assert.notEqual(translated.name, "AcpAuthError");
 	});
 
 	test("session/new timeout carries actionable network/proxy/sign-in hint", () => {

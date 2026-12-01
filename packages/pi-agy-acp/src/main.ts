@@ -14,6 +14,7 @@
 import os from "node:os";
 import fs from "node:fs";
 import path from "node:path";
+import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import {
 	type ExtensionAPI,
 	type ExtensionCommandContext,
@@ -126,10 +127,10 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	let fileLogRef: DailyLogger | null = null;
 	const modelCatalog = createAgyModelCatalog({
 		binary,
-		cwd: process.cwd(),
 		onAuthError: (message) => {
-			if (activeUi) activeUi.notify(message, "error");
-			else console.error(`[pi-agy-acp] ${message}`);
+			if (!activeUi) return false;
+			activeUi.notify(message, "error");
+			return true;
 		},
 		log: (event, data, level) => fileLogRef?.log(event, data, level),
 	});
@@ -589,10 +590,27 @@ acpDriver.onTurnEnd = onTurnEnd;
 			fileLog.log("session-compact-rotate-error", { error: err instanceof Error ? err.message : String(err) }, "warn");
 		}
 	});
+	// Deferred session runtime activation: sessions that stay on non-agy models
+	// skip bridge startup, skill scanning, and `agy --version` checks until the
+	// first agy model select, agy turn, or `/agy` command.
+	type AgySessionContext = {
+		hasUI: boolean;
+		ui: ExtensionUIContext;
+		mode?: string;
+		isProjectTrusted: () => boolean;
+	};
+	let lastSessionCtx: AgySessionContext | null = null;
+	let agyRuntimeReady = false;
+	let agyRuntimePromise: Promise<void> | null = null;
+	let ensureAgyRuntime: (ctx?: AgySessionContext) => Promise<void> = async () => {};
+
 	// Model-switch handoff toast: entering an unbound antigravity model
 	// mid-session opens a fresh agy conversation on the next turn; the
 	// digest re-delivers pi-side context into it. UI only.
 	pi.on("model_select", (event, ctx) => {
+		if (event.model?.provider === "agy" || event.model?.api === "agy-bridge") {
+			void ensureAgyRuntime(ctx as unknown as AgySessionContext);
+		}
 		try {
 			const msg = handoffToast({
 				api: event.model?.api,
@@ -617,7 +635,7 @@ acpDriver.onTurnEnd = onTurnEnd;
 	});
 	// Native tool replay: real Pi cards for agy's own tool calls (src/replay).
 	const replay = registerAgyReplay(pi);
-	const streamSimple = createStreamSimple({
+	const rawStreamSimple = createStreamSimple({
 		entries,
 		store,
 			driver: acpDriver,
@@ -631,6 +649,45 @@ acpDriver.onTurnEnd = onTurnEnd;
 			hasActiveTool: (name) => pi.getActiveTools().includes(name),
 log: fileLog.log.bind(fileLog),
 	});
+	const streamSimple: typeof rawStreamSimple = (model, context, options) => {
+		if (agyRuntimeReady || !lastSessionCtx) {
+			return rawStreamSimple(model, context, options);
+		}
+		const proxy = createAssistantMessageEventStream();
+		void ensureAgyRuntime(lastSessionCtx)
+			.then(async () => {
+				for await (const ev of rawStreamSimple(model, context, options)) {
+					proxy.push(ev);
+				}
+				proxy.end();
+			})
+			.catch((err) => {
+				proxy.push({
+					type: "error",
+					reason: "error",
+					error: {
+						role: "assistant",
+						content: [{ type: "text", text: "" }],
+						api: model.api,
+						provider: model.provider,
+						model: model.id,
+						usage: {
+							input: 0,
+							output: 0,
+							cacheRead: 0,
+							cacheWrite: 0,
+							totalTokens: 0,
+							cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+						},
+						stopReason: "error",
+						errorMessage: err instanceof Error ? err.message : String(err),
+						timestamp: Date.now(),
+					},
+				});
+				proxy.end();
+			});
+		return proxy;
+	};
 
 	const joinRealm = () =>
 		realm.join({
@@ -666,6 +723,7 @@ pi.registerProvider("agy", {
 		roster,
 		pendingCompactionHandoff,
 		checkAgySetup,
+		ensureAgyRuntime: (c) => ensureAgyRuntime(c),
 		setActiveUi: (ui) => {
 			activeUi = ui;
 		},
@@ -723,11 +781,18 @@ const floor = MIN_AGY_ACP_VERSION;
 	// privileged API. Started on session_start, torn down on session_shutdown.
 	pi.on("session_start", async (event, ctx) => {
 		currentSessionManager = ctx.sessionManager;
+		lastSessionCtx = ctx as unknown as AgySessionContext;
+		agyRuntimeReady = false;
+		agyRuntimePromise = null;
 		realmSession ??= joinRealm();
 		if (ctx.hasUI) activeUi = ctx.ui;
 		modelCatalog.flushPendingAuthError((msg) => {
-			if (ctx.hasUI) ctx.ui.notify(msg, "error");
-			else console.error(`[pi-agy-acp] ${msg}`);
+			if (ctx.hasUI) {
+				ctx.ui.notify(msg, "error");
+				return true;
+			}
+			console.error(`[pi-agy-acp] ${msg}`);
+			return true;
 		});
 // A hand editor never runs /agy: surface parse fallbacks where they
 		// happen (issue #23). Headless sessions keep the stderr record.
@@ -737,7 +802,8 @@ const floor = MIN_AGY_ACP_VERSION;
 			if (ctx.hasUI) ctx.ui.notify(msg, "warning");
 			else console.error(`[pi-agy-acp] ${msg}`);
 		}
-		void checkAgySetup(ctx);
+		const activateAgyRuntime = async (runCtx: AgySessionContext): Promise<void> => {
+		void checkAgySetup({ ui: runCtx.ui, mode: runCtx.mode ?? "tui" });
 		// Bridge failure logger. Routine lifecycle (listening,
 		// bridge-config-written/removed, closed) is normal startup/teardown
 		// traffic: toasting it every session, or pinning it via stderr in
@@ -778,7 +844,7 @@ const floor = MIN_AGY_ACP_VERSION;
 			if (routineAbort) return;
 			if (!failures.has(s)) return;
 			const msg = `[pi-agy-acp mcp] ${s}${d !== undefined ? " " + JSON.stringify(d) : ""}`;
-			if (ctx.hasUI) ctx.ui.notify(msg, "warning");
+			if (runCtx.hasUI) runCtx.ui.notify(msg, "warning");
 			else console.error(msg);
 		};
 		// Sweep crashed sessions even when the bridge is disabled.
@@ -807,7 +873,9 @@ sweepStaleBridgeDirs();
 		if (bridgeMode === "none" && gateMode === "off") return; // user opted out
 		// pi loads project skill locations only after the project is trusted;
 		// mirror that gate. Global skill dirs are always scanned.
-		const skills: SkillLite[] = scanSkills(ctx.isProjectTrusted() ? { projectDir: process.cwd() } : {});
+		const skills: SkillLite[] = scanSkills(
+			typeof runCtx.isProjectTrusted === "function" && runCtx.isProjectTrusted() ? { projectDir: process.cwd() } : {},
+		);
 		const listTools = () => {
 			// /mcp and pi.setActiveTools() update the same live catalog. ACP gets
 			// this endpoint through session/new or session/load; no global config write.
@@ -904,7 +972,8 @@ sweepStaleBridgeDirs();
 				isError: !skill,
 			});
 		};
-		const r = await realmSession.attachBridge(
+		const activeRealm = realmSession ?? (realmSession = joinRealm());
+		const r = await activeRealm.attachBridge(
 			{
 				listTools,
 				onToolCall: bridgeOnToolCall,
@@ -1034,11 +1103,37 @@ if (mode !== "off") {
 			if (gateUnavailable) gateUnavailable = `MCP listener failed: ${r.reason}`;
 			console.error(`[pi-agy-acp] MCP tool bridge disabled: ${r.reason}`);
 		}
+		};
+		ensureAgyRuntime = (triggerCtx) => {
+			if (agyRuntimeReady) return Promise.resolve();
+			if (agyRuntimePromise) return agyRuntimePromise;
+			const target = triggerCtx ?? lastSessionCtx;
+			if (!target) return Promise.resolve();
+			agyRuntimePromise = activateAgyRuntime(target)
+				.then(() => {
+					agyRuntimeReady = true;
+				})
+				.catch((err) => {
+					agyRuntimePromise = null;
+					throw err;
+				});
+			return agyRuntimePromise;
+		};
+		const startModel = (ctx as { model?: { provider?: unknown } }).model;
+		const isAgyOrTestProxy =
+			startModel !== undefined &&
+			(startModel.provider === "agy" || typeof startModel.provider !== "string");
+		if (isAgyOrTestProxy) {
+			await ensureAgyRuntime(ctx as unknown as AgySessionContext);
+		}
 	});
 	pi.on("session_shutdown", async () => {
 		// The UI is going away; a later auth-url must fall back to stderr
 		// instead of toasting into a dead UI (where it would be lost).
 		activeUi = null;
+		agyRuntimeReady = false;
+		agyRuntimePromise = null;
+		lastSessionCtx = null;
 		const h = mcpHandle;
 		mcpHandle = null;
 		try {
@@ -1079,6 +1174,7 @@ getMcpPort: () => number | null;
 	roster: SubagentRoster;
 	pendingCompactionHandoff: Set<string>;
 checkAgySetup: (ctx: { ui: ExtensionUIContext; mode: string }, explicit?: boolean) => Promise<void>;
+	ensureAgyRuntime: (ctx?: { hasUI: boolean; ui: ExtensionUIContext; mode?: string; isProjectTrusted: () => boolean }) => Promise<void>;
 	setActiveUi: (ui: ExtensionUIContext) => void;
 }
 
@@ -1138,6 +1234,7 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 		handler: async (args, cmdCtx: ExtensionCommandContext) => {
 			const ui = cmdCtx.ui;
 			if (ui) ctx.setActiveUi(ui);
+			await ctx.ensureAgyRuntime(cmdCtx as unknown as { hasUI: boolean; ui: ExtensionUIContext; mode?: string; isProjectTrusted: () => boolean });
 			const mode = cmdCtx.mode;
 			const sub = (args ?? "").trim().split(/\s+/)[0]?.toLowerCase();
 			const val = (args ?? "").trim().split(/\s+/)[1]?.toLowerCase();

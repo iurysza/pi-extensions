@@ -18,6 +18,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import path from "node:path";
 import { frameCarriesUsage } from "./events.js";
 import type { AgyUsage } from "../driver-types.js";
+import { AGY_SIGN_IN_INSTRUCTION, isAgyAuthError } from "../auth.js";
 import { redactText } from "../redact.js";
 import { JsonRpcResponseError, JsonRpcSession, JsonRpcTimeoutError } from "./jsonrpc.js";
 import { mergeGateGroupIntoAcpHome } from "../approval-hook.js";
@@ -721,10 +722,8 @@ export function translateError(method: string, err: unknown): Error {
 		return err;
 	}
 	if (err instanceof JsonRpcResponseError) {
-		if (err.code === -32000) {
-			const detail = typeof err.data === "object" && err.data !== null ? (err.data as { message?: unknown }).message : undefined;
-			const detailText = typeof detail === "string" ? `: ${detail}` : `: ${err.message}`;
-			return new AcpAuthError(`ACP authentication required for ${method}${detailText}. Run agy in your terminal and complete Google sign-in, then restart pi.`);
+		if (isAgyAuthError(err)) {
+			return new AcpAuthError(AGY_SIGN_IN_INSTRUCTION);
 		}
 		// Typed protocol errors survive: callers inspect .code for parameter
 		// and capability failures. The method prefix is lost — describe()

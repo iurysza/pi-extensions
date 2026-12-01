@@ -8,7 +8,7 @@
 export const ACP_AUTH_REQUIRED_CODE = -32000;
 
 export const AGY_SIGN_IN_INSTRUCTION =
-	"Antigravity is not signed in. Run `agy` in your terminal and complete Google sign-in, then retry.";
+	"Antigravity is not signed in. Run agy in your terminal and complete Google sign-in, then retry.";
 
 export interface JsonRpcErrorShape {
 	code?: unknown;
@@ -78,15 +78,17 @@ export function toAgyAuthError(rpcError: JsonRpcErrorShape | unknown, method?: s
 }
 
 /** One-shot deduping reporter so repeated background refreshes or picker opens
- *  show a single clear Pi error instead of spamming the user. Resets once a
- *  live discovery succeeds. */
+ *  show a single clear Pi error instead of spamming the user. Only latches when
+ *  `notify` confirms delivery (returns anything other than `false`), so a cold
+ *  probe before the UI mounts never swallows the later `session_start` toast.
+ *  Resets once a live discovery succeeds. */
 export class AuthNoticeGate {
 	#reported = false;
 
-	report(message: string, notify: (msg: string) => void): boolean {
+	report(message: string, notify: (msg: string) => unknown): boolean {
 		if (this.#reported) return false;
+		if (notify(message) === false) return false;
 		this.#reported = true;
-		notify(message);
 		return true;
 	}
 

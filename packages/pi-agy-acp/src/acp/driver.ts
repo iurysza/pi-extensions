@@ -19,7 +19,16 @@
 //     approvals.mode allow to the same synchronous auto path
 
 import { randomUUID } from "node:crypto";
+import { isAgyAuthError } from "../auth.js";
 import type { UsageEstimate } from "../config.js";
+import {
+	isAgyEffort,
+	parseSessionConfigState,
+	planConfigOptionSwitches,
+	type AcpConfigOption,
+	type AgyEffort,
+	type SessionConfigState,
+} from "../models.js";
 import { AcpConnection, type AcpMcpServer, type AcpPermissionRequest } from "./connection.js";
 import type { AcpPermissionHandler } from "./connection.js";
 import { JsonRpcTimeoutError } from "./jsonrpc.js";
@@ -140,6 +149,8 @@ interface ActiveTurn {
 	 *  (the reporter's stopReason "stop" after a failed run_command). */
 	sawToolError: boolean;
 	lastToolError: { name: string; message: string } | null;
+	/** Resolved once per turn so streaming deltas do not re-read config.json. */
+	usageMode: UsageEstimate;
 }
 
 /** Map our config knobs onto ACP session modes. skipPermissions=false also
@@ -160,6 +171,9 @@ export class AcpDriver implements TurnDriver {
 	#queueTail: Promise<void> = Promise.resolve();
 	#lifecycle: string[] = [];
 	#onTurnEnd: ((outcome: TurnOutcome) => void) | undefined;
+	/** Per-connection, per-session applied config so unchanged reused turns
+	 *  skip redundant session/set_config_option RPCs. */
+	#sessionConfigs = new WeakMap<AcpConnection, Map<string, { state: SessionConfigState; mode?: string }>>();
 	#stats = {
 		spawns: 0,
 		turns: 0,
@@ -322,11 +336,13 @@ export class AcpDriver implements TurnDriver {
 					this.#log("session-load", { sessionId: request.conversationId });
 					this.#stats.sessionsLoaded += 1;
 					await conn.loadSession(request.conversationId, request.cwd);
+					this.#seedSessionConfig(conn, request.conversationId);
 				}
 				turn.sessionId = request.conversationId;
 			} else {
 				const created = await this.#newSessionWithOptionalRetry(conn, turn);
 				turn.sessionId = created.sessionId;
+				this.#seedSessionConfig(conn, created.sessionId);
 				this.#stats.sessionsCreated += 1;
 				this.#log("session-new", { sessionId: created.sessionId });
 			}
@@ -339,6 +355,10 @@ export class AcpDriver implements TurnDriver {
 					finished: true,
 					aborted: true,
 				});
+				return;
+			}
+			if (isAgyAuthError(err)) {
+				this.#failTurn(turn, describe(err));
 				return;
 			}
 			if (request.conversationId) {
@@ -359,6 +379,7 @@ export class AcpDriver implements TurnDriver {
 				try {
 					const created = await conn.newSession(request.cwd);
 					turn.sessionId = created.sessionId;
+					this.#seedSessionConfig(conn, created.sessionId);
 					this.#stats.sessionsCreated += 1;
 				} catch (err2) {
 					this.#failTurn(turn, `ACP session failed: ${describe(err2)}`);
@@ -480,18 +501,61 @@ export class AcpDriver implements TurnDriver {
 		}
 	}
 
+	#sessionConfigMap(conn: AcpConnection): Map<string, { state: SessionConfigState; mode?: string }> {
+		let map = this.#sessionConfigs.get(conn);
+		if (!map) {
+			map = new Map();
+			this.#sessionConfigs.set(conn, map);
+		}
+		return map;
+	}
+
+	#seedSessionConfig(conn: AcpConnection, sessionId: string): void {
+		const state = parseSessionConfigState(conn.lastConfigOptions);
+		const list = Array.isArray(conn.lastConfigOptions) ? (conn.lastConfigOptions as AcpConfigOption[]) : [];
+		const modeOpt = list.find((c) => c?.category === "mode" || c?.id === "mode");
+		const mode = typeof modeOpt?.currentValue === "string" ? modeOpt.currentValue : undefined;
+		this.#sessionConfigMap(conn).set(sessionId, { state, ...(mode ? { mode } : {}) });
+	}
+
 	/** Model + thought level (parity-critical), then mode (best-effort: auto
-	 *  policy converges the modes anyway). */
+	 *  policy converges the modes anyway). Skips RPCs whose value is already
+	 *  applied on this held session. */
 	#applyTurnConfig(conn: AcpConnection, turn: ActiveTurn): Promise<void> {
 		const request = turn.request;
 		return (async () => {
-			await conn.setConfigOption(turn.sessionId, "model", request.model);
-			if (request.effort) await conn.setConfigOption(turn.sessionId, "thought_level", request.effort);
-			try {
-				await conn.setConfigOption(turn.sessionId, "mode", acpMode(request.mode, request.skipPermissions));
-			} catch (err) {
-				this.#log("mode-apply-failed", { message: describe(err) });
+			const map = this.#sessionConfigMap(conn);
+			const tracked = map.get(turn.sessionId) ?? { state: { thoughtOptions: [] } };
+			const targetEffort: AgyEffort | undefined =
+				request.effort && isAgyEffort(request.effort) ? request.effort : undefined;
+			const switches = planConfigOptionSwitches(
+				tracked.state,
+				request.model,
+				targetEffort,
+				targetEffort ? [targetEffort] : undefined,
+			);
+			for (const sw of switches) {
+				await conn.setConfigOption(turn.sessionId, sw.configId, sw.value);
+				const echoed = parseSessionConfigState(conn.lastConfigOptions);
+				if (sw.configId === "model") {
+					tracked.state.currentModel = sw.value;
+					tracked.state.thoughtOptions = echoed.thoughtOptions;
+					tracked.state.currentThoughtLevel = echoed.currentThoughtLevel;
+				} else if (sw.configId === "thought_level") {
+					tracked.state.currentThoughtLevel = sw.value as AgyEffort;
+					if (echoed.thoughtOptions.length > 0) tracked.state.thoughtOptions = echoed.thoughtOptions;
+				}
 			}
+			const targetMode = acpMode(request.mode, request.skipPermissions);
+			if (tracked.mode !== targetMode) {
+				try {
+					await conn.setConfigOption(turn.sessionId, "mode", targetMode);
+					tracked.mode = targetMode;
+				} catch (err) {
+					this.#log("mode-apply-failed", { message: describe(err) });
+				}
+			}
+			map.set(turn.sessionId, tracked);
 		})();
 	}
 
@@ -518,11 +582,13 @@ export class AcpDriver implements TurnDriver {
 		try {
 			return await step();
 		} catch (err) {
-			if (!retryable()) throw err;
+			if (!retryable() || isAgyAuthError(err)) throw err;
 			this.#log("session-reload-retry", { sessionId: turn.sessionId, message: describe(err) });
 			conn.dropSession(turn.sessionId);
+			this.#sessionConfigMap(conn).delete(turn.sessionId);
 			this.#stats.sessionsLoaded += 1;
 			await conn.loadSession(turn.sessionId, turn.request.cwd);
+			this.#seedSessionConfig(conn, turn.sessionId);
 			if (!retryable()) throw err;
 			this.#armIdle(turn);
 			if (onReload) await onReload();
@@ -816,6 +882,7 @@ export class AcpDriver implements TurnDriver {
 			toolCalls: new Map(),
 			sawToolError: false,
 			lastToolError: null,
+			usageMode: this.#usageMode(),
 		};
 		return turn;
 	}
@@ -1012,13 +1079,11 @@ export class AcpDriver implements TurnDriver {
 	}
 
 	#syntheticUsage(turn: ActiveTurn): AgyUsage | undefined {
-		const mode = this.#usageMode();
-		if (mode === "off") return undefined;
-		// Superseded only by EXACT PromptResponse.usage. Diagnostic usage-shaped
-		// frames (context windows, occupancy) must not silence the estimates:
-		// the connection outlives turns and no exact data ever replaces them
-		// on servers without PromptResponse.usage.
+		// Superseded only by EXACT PromptResponse.usage. Short-circuit before
+		// inspecting synthesis state so post-turn-1 deltas do zero work.
 		if (this.#conn?.exactUsageSeen) return undefined;
+		const mode = turn.usageMode;
+		if (mode === "off") return undefined;
 		const usage = synthesizeUsage({
 			mode,
 			prompt: turn.request.prompt,
