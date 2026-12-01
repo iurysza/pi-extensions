@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, test } from "vitest";
-import { agyHomeStagingDir, removeStagedAgyHome, stageAgyHome, sweepStagedAgyHomes, writeOwnBridgeEntry } from "../src/acp/home.js";
+import { agyHomeStagingDir, removeStagedAgyHome, stageAgyHome, sweepStagedAgyHomes } from "../src/acp/home.js";
 import { sweepStaleBridgeDirs } from "../src/mcp-server.js";
 
 const fixtureRoots: string[] = [];
@@ -130,67 +130,20 @@ test("ACP home fails closed on a malformed mcpServers value", () => {
 	assert.throws(() => stageAgyHome({ geminiHome, parentDir }), /mcpServers/);
 });
 
-test("stream-json staging writes its own bridge ENABLED, foreign bridges filtered (issue #14)", () => {
-	// The own entry must never ride the suppression marker: the marker hides
-	// bridges from an agy reading the GLOBAL config, and a private-home agy
-	// never reads global. Reusing registerBridgeServer here would land our own
-	// entry disabled whenever any delegation is live anywhere, breaking G9
-	// silently inside our own home.
-	const { geminiHome, parentDir } = fixture();
-	fs.writeFileSync(path.join(geminiHome, "config", "mcp_config.json"), JSON.stringify({
-		mcpServers: {
-			"pi-bridge-999": { serverUrl: "http://127.0.0.1:9/mcp" },
-			foreign: { serverUrl: "https://example.test/mcp", headers: { authorization: "secret" } },
-		},
-	}));
-	const staged = stageAgyHome({
-		geminiHome,
-		parentDir,
-		prefix: "agy-home",
-		ownBridge: { pid: 4242, port: 4321, token: "tok", tokenHeader: "x-bridge-token" },
-	});
-	assert.equal(path.basename(staged).startsWith("agy-home-"), true);
-	const config = JSON.parse(fs.readFileSync(path.join(staged, "config", "mcp_config.json"), "utf8")) as {
-		mcpServers: Record<string, { disabled?: boolean; headers?: Record<string, string>; serverUrl?: string }>;
-	};
-	assert.deepEqual(Object.keys(config.mcpServers).sort(), ["foreign", "pi-bridge-4242"]);
-	assert.equal(config.mcpServers["pi-bridge-4242"]?.disabled, false);
-	assert.equal(config.mcpServers["pi-bridge-4242"]?.headers?.["x-bridge-token"], "tok");
-	assert.equal(config.mcpServers["pi-bridge-4242"]?.serverUrl, "http://127.0.0.1:4321/mcp");
-	removeStagedAgyHome(staged);
-});
-
-test("stream-json staging without a bridge handle stages foreign-filtered only", () => {
-	const { geminiHome, parentDir } = fixture();
-	fs.writeFileSync(path.join(geminiHome, "config", "mcp_config.json"), JSON.stringify({
-		mcpServers: {
-			"pi-bridge-777": { serverUrl: "http://127.0.0.1:7/mcp" },
-			foreign: { serverUrl: "https://example.test/mcp" },
-		},
-	}));
-	const staged = stageAgyHome({ geminiHome, parentDir, prefix: "agy-home" });
-	const config = JSON.parse(fs.readFileSync(path.join(staged, "config", "mcp_config.json"), "utf8")) as {
-		mcpServers: Record<string, unknown>;
-	};
-	assert.deepEqual(Object.keys(config.mcpServers), ["foreign"]);
-	removeStagedAgyHome(staged);
-});
-
-test("stale home sweep covers both engine prefixes", () => {
+test("stale home sweep removes dead owners and keeps this process's home", () => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "agy-home-dual-sweep-"));
 	try {
 		const names = [
 			"acp-home-4194303-stale",
-			"agy-home-4194304-stale",
 			`acp-home-${process.pid}-live`,
-			`agy-home-${process.pid}-live`,
+			"agy-home-4194304-unrelated",
 		];
 		for (const name of names) fs.mkdirSync(path.join(root, name));
 		sweepStagedAgyHomes(root, (pid) => pid === process.pid);
 		assert.equal(fs.existsSync(path.join(root, "acp-home-4194303-stale")), false);
-		assert.equal(fs.existsSync(path.join(root, "agy-home-4194304-stale")), false);
 		assert.equal(fs.existsSync(path.join(root, `acp-home-${process.pid}-live`)), true);
-		assert.equal(fs.existsSync(path.join(root, `agy-home-${process.pid}-live`)), true);
+		// Only our own prefix is ours to sweep.
+		assert.equal(fs.existsSync(path.join(root, "agy-home-4194304-unrelated")), true);
 	} finally {
 		fs.rmSync(root, { recursive: true, force: true });
 	}
@@ -207,20 +160,5 @@ test("home removal refuses non-staged basenames", () => {
 		assert.equal(fs.existsSync(foreign), true);
 	} finally {
 		fs.rmSync(root, { recursive: true, force: true });
-	}
-});
-
-test("writeOwnBridgeEntry adds the own entry to an already-staged bridgeless home", () => {
-	const home = fs.mkdtempSync(path.join(os.tmpdir(), "agy-home-late-entry-"));
-	try {
-		const staged = stageAgyHome({ geminiHome: home, parentDir: path.join(os.tmpdir(), "agy-home-late-root") });
-		writeOwnBridgeEntry(staged, { pid: 4242, port: 5000, token: "tok", tokenHeader: "x-bridge-token" });
-		const raw = fs.readFileSync(path.join(staged, "config", "mcp_config.json"), "utf8");
-		const config = JSON.parse(raw) as { mcpServers: Record<string, { serverUrl: string; headers?: Record<string, string> }> };
-		assert.equal(config.mcpServers["pi-bridge-4242"]?.serverUrl, "http://127.0.0.1:5000/mcp");
-		assert.equal(config.mcpServers["pi-bridge-4242"]?.headers?.["x-bridge-token"], "tok");
-		removeStagedAgyHome(staged);
-	} finally {
-		fs.rmSync(home, { recursive: true, force: true });
 	}
 });

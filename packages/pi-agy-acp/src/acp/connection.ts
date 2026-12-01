@@ -15,12 +15,15 @@
 //     LIST; a dead URL is accepted at session time (lazy connect)
 
 import { spawn, type ChildProcess } from "node:child_process";
+import path from "node:path";
 import { frameCarriesUsage } from "./events.js";
 import type { AgyUsage } from "../driver-types.js";
 import { redactText } from "../redact.js";
 import { JsonRpcResponseError, JsonRpcSession, JsonRpcTimeoutError } from "./jsonrpc.js";
 import { mergeGateGroupIntoAcpHome } from "../approval-hook.js";
+import { registerExitCleanup } from "../mcp-server.js";
 import { removeStagedAgyHome, stageAgyHome } from "./home.js";
+import { registerAcpProcess } from "./process-registry.js";
 
 export interface AcpMcpServer {
 	name: string;
@@ -71,6 +74,10 @@ export interface AcpConnectionOptions {
 	onPermissionRequest?: AcpPermissionHandler;
 	/** Park budget for one permission dialog. Tests shrink it. */
 	permissionParkMs?: number;
+	/** False when nobody can answer a dialog (print mode, RPC without UI).
+	 *  Requests then fail closed at once: no park, no handler call, no timer.
+	 *  Absent = interactive when a handler is wired. */
+	canPrompt?: () => boolean;
 	/** Timeout in ms for session/new, session/load, set_config_option, and
 	 *  session/close. Defaults to SESSION_OP_TIMEOUT_MS (20000). */
 	sessionOpTimeoutMs?: number | (() => number);
@@ -100,7 +107,12 @@ export interface AcpPermissionRequest {
 	toolCall?: { toolCallId?: string; kind?: string; title?: string };
 }
 
-export type AcpPermissionHandler = (req: AcpPermissionRequest) => Promise<string | null | undefined>;
+/** `signal` aborts when the request settles without the human (cancel, park
+ *  timeout, connection death): the handler must dismiss its dialog. */
+export type AcpPermissionHandler = (
+	req: AcpPermissionRequest,
+	signal: AbortSignal,
+) => Promise<string | null | undefined>;
 
 /** Tool identity of a permission request for the log: kind, redacted title,
  *  toolCallId and field names only (no raw input, so no file contents). */
@@ -115,8 +127,54 @@ function permissionToolIdentity(params: AcpPermissionRequest | undefined): Recor
 }
 
 
+/** Process groups of every live server this process spawned. A synchronous
+ *  exit hook takes them down so a pi that quits (or is told to by a signal it
+ *  does not handle itself) never leaves an agy tree behind. A SIGKILLed pi
+ *  cannot run this; agy then exits on its own when its stdin closes, and the
+ *  startup sweep (process-registry.ts) covers a server that does not. */
+const liveGroups = new Map<number, () => void>();
+let disposeExitHook: (() => void) | undefined;
+
+/** Exit hook: SIGKILL every live group, then run its cleanup (pid record,
+ *  staged home). A normal quit gets here before the exit events of the servers
+ *  that close() just SIGTERMed, so this is also what tidies up after them. */
+function killLiveGroupsSync(): void {
+	for (const [pid, cleanup] of liveGroups) {
+		try {
+			process.kill(process.platform === "win32" ? pid : -pid, "SIGKILL");
+		} catch {
+			/* already gone */
+		}
+		try {
+			cleanup();
+		} catch {
+			/* best effort */
+		}
+	}
+	liveGroups.clear();
+}
+
+function trackGroup(pid: number, cleanup: () => void): () => void {
+	liveGroups.set(pid, cleanup);
+	disposeExitHook ??= registerExitCleanup(killLiveGroupsSync);
+	return () => {
+		liveGroups.delete(pid);
+		if (liveGroups.size === 0 && disposeExitHook) {
+			disposeExitHook();
+			disposeExitHook = undefined;
+		}
+	};
+}
+
+/** Test seam: how many server groups the exit hook would kill right now. */
+export function liveServerGroupCount(): number {
+	return liveGroups.size;
+}
+
 export class AcpConnection {
 	#opts: AcpConnectionOptions;
+	#untrack: (() => void) | undefined;
+	#unregister: (() => void) | undefined;
 	#child: ChildProcess | undefined;
 	#rpc: JsonRpcSession | undefined;
 	#stderrTail = "";
@@ -213,6 +271,18 @@ export class AcpConnection {
 			throw err;
 		}
 		this.#child = child;
+		if (child.pid) {
+			// The needles guard the startup sweep against pid reuse: the live
+			// command line must still carry the binary name and subcommand.
+			this.#unregister = registerAcpProcess(child.pid, [
+				path.basename(this.#opts.bin),
+				...args.slice(0, 1).filter((a) => !a.startsWith("-")),
+			]);
+			this.#untrack = trackGroup(child.pid, () => {
+				this.#unregister?.();
+				this.#releaseHome();
+			});
+		}
 		child.stdout?.setEncoding("utf8");
 		child.stderr?.setEncoding("utf8");
 		// Pipe failures arrive asynchronously as stream 'error' events; the sync
@@ -437,8 +507,11 @@ export class AcpConnection {
 			return Promise.resolve({ outcome: { outcome: "selected", optionId: chosen } });
 		}
 		const handler = this.#opts.onPermissionRequest;
-		if (!handler) {
-			this.#opts.log("permission", { optionId: denyId, policy, tool: permissionToolIdentity(params) });
+		// Headless (no UI to ask): answer now. Parking would hold the agy prompt
+		// for the whole park budget with nobody able to answer.
+		const headless = this.#opts.canPrompt ? !this.#opts.canPrompt() : false;
+		if (!handler || headless) {
+			this.#opts.log("permission", { optionId: denyId, policy: headless ? "headless-deny" : policy, tool: permissionToolIdentity(params) });
 			return Promise.resolve(
 				denyId !== undefined
 					? { outcome: { outcome: "selected", optionId: denyId } }
@@ -456,6 +529,7 @@ export class AcpConnection {
 		const parkMs = this.#opts.permissionParkMs ?? PERMISSION_PARK_MS;
 		return new Promise((resolve) => {
 			let timer: NodeJS.Timeout | undefined;
+			const dialog = new AbortController();
 			// First settle wins: a late dialog answer after a timeout/deny must
 			// not re-log or record an always-memory from a dead request.
 			let settled = false;
@@ -464,6 +538,9 @@ export class AcpConnection {
 				settled = true;
 				if (timer) clearTimeout(timer);
 				this.#permissionPending.delete(settleCancel);
+				// Dismiss the dialog when the request ended without the human
+				// (cancel, timeout, death); a no-op once the dialog already closed.
+				dialog.abort();
 				this.#opts.log("permission", { optionId, policy: why, tool: permissionToolIdentity(params) });
 				// undefined optionId (no reject option on the table) cancels
 				// instead of selecting nothing.
@@ -481,7 +558,7 @@ export class AcpConnection {
 			}, parkMs);
 			this.#permissionPending.add(settleCancel);
 			Promise.resolve()
-				.then(() => handler(params))
+				.then(() => handler(params, dialog.signal))
 				.then((picked) => {
 					if (settled) return;
 					const chosen = picked != null ? options.find((o) => o.optionId === picked) : undefined;
@@ -592,6 +669,9 @@ export class AcpConnection {
 	#finish(reason: string, code: number | null = null, signal: NodeJS.Signals | null = null): void {
 		if (this.#exited) return;
 		this.#exited = true;
+		this.#untrack?.();
+		this.#unregister?.();
+		this.#untrack = this.#unregister = undefined;
 		// Pending permission dialogs must not outlive the connection: cancel them
 		// so their replies race the teardown instead of hanging the server.
 		const pendings = [...this.#permissionPending];

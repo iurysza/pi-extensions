@@ -59,6 +59,9 @@ export interface AcpDriverOptions {
 	onPermissionRequest?: AcpPermissionHandler;
 	/** Park budget for one permission dialog (tests shrink it). */
 	permissionParkMs?: number;
+	/** False when no human can answer a dialog (print mode, RPC without UI).
+	 *  request_permission then fails closed at once instead of parking. */
+	interactive?: () => boolean;
 	/** Standing policy consulted when the turn is not skipPermissions, or
 	 *  skipPermissions is overridden by gateActive: "auto" answers the first
 	 *  allow option synchronously, "deny" consults the human handler or
@@ -116,6 +119,12 @@ interface ActiveTurn {
 	 *  wait, so the driver tears down instead. */
 	promptStarted: boolean;
 	aborted: boolean;
+	/** session/cancel went out for this turn. Sent once, however many abort
+	 *  paths fire. */
+	cancelSent: boolean;
+	/** Removes the abort listener from request.signal. A long-lived signal
+	 *  (one per pi session) must not collect one listener per turn. */
+	detachAbort?: () => void;
 	abortedBy: "signal" | "timer" | null;
 	parks: number;
 	/** Wall-clock deadline of the overall timer; null while paused. */
@@ -198,7 +207,7 @@ export class AcpDriver implements TurnDriver {
 	 *  The finally unparks the CAPTURED turn, never whatever is active at
 	 *  exit: the turn can close mid-dialog (abort, server death) and a new
 	 *  turn must not inherit this park's accounting. */
-	async #parkForPermission(req: AcpPermissionRequest): Promise<string | null | undefined> {
+	async #parkForPermission(req: AcpPermissionRequest, signal: AbortSignal): Promise<string | null | undefined> {
 		const t = this.#active;
 		const parked = t !== undefined && !t.closed;
 		if (parked) {
@@ -207,7 +216,7 @@ export class AcpDriver implements TurnDriver {
 			this.#pauseOverall(t);
 		}
 		try {
-			return await this.#opts.onPermissionRequest!(req);
+			return await this.#opts.onPermissionRequest!(req, signal);
 		} finally {
 			if (parked && !t.closed && t.parks > 0) {
 				t.parks -= 1;
@@ -276,11 +285,13 @@ export class AcpDriver implements TurnDriver {
 		// Abort wiring first: a kill during session setup must still settle the
 		// turn (Gate D teardown applies from the first request).
 		if (request.signal) {
+			const signal = request.signal;
 			const onAbort = () => void this.#abortTurn(turn);
-			if (request.signal.aborted) {
+			if (signal.aborted) {
 				onAbort();
 			} else {
-				request.signal.addEventListener("abort", onAbort, { once: true });
+				signal.addEventListener("abort", onAbort, { once: true });
+				turn.detachAbort = () => signal.removeEventListener("abort", onAbort);
 			}
 		}
 
@@ -692,8 +703,9 @@ export class AcpDriver implements TurnDriver {
 					? "auto"
 					: (this.#opts.permissionPolicy?.() ?? "deny"),
 			onPermissionRequest: this.#opts.onPermissionRequest
-				? (req) => this.#parkForPermission(req)
+				? (req, signal) => this.#parkForPermission(req, signal)
 				: undefined,
+			canPrompt: this.#opts.interactive,
 			permissionParkMs: this.#opts.permissionParkMs,
 			sessionOpTimeoutMs: this.#opts.sessionOpTimeoutMs,
 			onUpdate: (sessionId, update) => this.#onConnectionUpdate(sessionId, update),
@@ -729,6 +741,9 @@ export class AcpDriver implements TurnDriver {
 		if (turn.closed) return;
 		turn.aborted = true;
 		turn.abortedBy = "signal";
+		// A second abort path (provider and signal both firing) must not send a
+		// second session/cancel or restart the safety-net poll.
+		if (turn.cancelSent) return;
 		const conn = this.#conn;
 		// No session yet (killed during setup), no live connection, or a server
 		// already known not to implement cancel: teardown directly.
@@ -737,6 +752,7 @@ export class AcpDriver implements TurnDriver {
 			return;
 		}
 		try {
+			turn.cancelSent = true;
 			conn.cancel(turn.sessionId);
 			// Cancel accepted: the prompt result (stopReason cancelled) settles
 			// the turn through the normal path. Safety net below in case the
@@ -792,6 +808,7 @@ export class AcpDriver implements TurnDriver {
 			sawResult: false,
 			promptStarted: false,
 			aborted: false,
+			cancelSent: false,
 			abortedBy: null,
 			parks: 0,
 			overallDeadline: null,
@@ -930,6 +947,8 @@ export class AcpDriver implements TurnDriver {
 			}
 		}
 		turn.closed = true;
+		turn.detachAbort?.();
+		turn.detachAbort = undefined;
 		if (turn.overallTimer) clearTimeout(turn.overallTimer);
 		if (turn.idleTimer) clearTimeout(turn.idleTimer);
 		this.#active = undefined;

@@ -59,6 +59,7 @@ import { detectPermissionGateExtensions, resolveGateMode } from "./approval-dete
 import { hookScriptSource, removeGateHooks, stageGateHooks, sweepWorkspaceGateGroups } from "./approval-hook.js";
 import { AcpDriver } from "./acp/driver.js";
 import { sweepStagedAgyHomes } from "./acp/home.js";
+import { sweepOrphanAcpProcesses } from "./acp/process-registry.js";
 import { agyAuthenticationMessage, agyMissingMessage, isAgyInstalled } from "./agy-install.js";
 import { createAgySetupOffer } from "./agy-setup.js";
 import { ensureQueuedMessagesDefaults } from "./queued-messages.js";
@@ -237,13 +238,19 @@ let agySetupOffer: (() => Promise<void>) | null = null;
 		// (esc and headless deny fail-closed) under the shared dialog lock.
 		permissionPolicy: () => (loadConfig().approvals.mode === "allow" ? "auto" : "deny"),
 		gateActive: () => gateActive,
-		onPermissionRequest: async (req) => {
+		// Print mode and RPC without UI have no activeUi: request_permission then
+		// fails closed at once in the connection (no park, no idle wait).
+		interactive: () => activeUi !== null && loadConfig().approvals.mode !== "deny",
+		onPermissionRequest: async (req, signal) => {
 			const ui = activeUi;
-			if (loadConfig().approvals.mode === "deny" || !ui) return undefined;
+			if (loadConfig().approvals.mode === "deny" || !ui || signal.aborted) return undefined;
 			return await withDialogLock(async () => {
+				// Queued behind another dialog while the request was cancelled
+				// (Esc, park timeout): do not open a dialog nobody waits for.
+				if (signal.aborted) return undefined;
 				const labels = req.options.map((o) => o.name ?? o.kind ?? o.optionId ?? "?");
 				const title = req.toolCall?.title ? `agy requests: ${req.toolCall.title}` : "agy requests permission";
-				const picked = await ui.select(title, labels);
+				const picked = await ui.select(title, labels, { signal });
 				if (picked === undefined) return undefined;
 				const idx = labels.indexOf(picked);
 				return idx >= 0 ? (req.options[idx]?.optionId ?? undefined) : undefined;
@@ -777,6 +784,14 @@ const floor = MIN_AGY_ACP_VERSION;
 		// Sweep crashed sessions even when the bridge is disabled.
 sweepStaleBridgeDirs();
 		sweepStagedAgyHomes();
+		// A pi that was SIGKILLed leaves its agy to exit on stdin EOF; kill any
+		// server that did not (owner dead, command line still ours).
+		try {
+			const swept = sweepOrphanAcpProcesses();
+			if (swept.killed.length > 0) fileLog.log("orphan-acp-swept", { pids: swept.killed }, "warn");
+		} catch (err) {
+			fileLog.log("orphan-acp-sweep-error", { error: err instanceof Error ? err.message : String(err) }, "warn");
+		}
 		// Start the bridge unless the user turned it off. No patch gate, no
 		// consent flow: calls route through pi's normal toolUse loop. The
 		// approval gate rides the same listener, so an active gate keeps it
