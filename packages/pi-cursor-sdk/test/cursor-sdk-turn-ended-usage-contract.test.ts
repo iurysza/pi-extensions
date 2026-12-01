@@ -78,8 +78,8 @@ const fixture = JSON.parse(
 ) as TurnEndedUsageContractFixture;
 
 describe("installed Cursor SDK turn-ended usage contract", () => {
-	it("locks the installed 1.4.2 transform to input plus output, excluding cache and reasoning", () => {
-		expect(installedSdkVersion).toBe("1.4.2");
+	it("locks the installed 1.5.2 transform to input plus output, excluding cache and reasoning", () => {
+		expect(installedSdkVersion).toBe("1.5.2");
 		const usageTypes = readFileSync(join(sdkRoot, "dist/esm/usage-types.d.ts"), "utf8");
 		expect(usageTypes).toContain("`totalTokens` excludes `reasoningTokens`");
 		expect(usageTypes).toContain("Build a `TokenUsage` from a turn-ended payload");
@@ -89,9 +89,9 @@ describe("installed Cursor SDK turn-ended usage contract", () => {
 		expect(usageModule.match(/\{inputTokens:(\w+),outputTokens:(\w+),cacheReadTokens:\w+,cacheWriteTokens:\w+,totalTokens:\1\+\2,/g)).toHaveLength(2);
 		expect(usageModule).toContain('const{inputTokens:r,outputTokens:e,cacheReadTokens:n,cacheWriteTokens:s,reasoningTokens:i}=t');
 		expect(usageModule).toContain('r+=u.inputTokens,e+=u.outputTokens,n+=u.cacheReadTokens,s+=u.cacheWriteTokens');
-		expect(usageModule).toContain('void 0!==u.reasoningTokens&&(a=!0,i+=u.reasoningTokens)');
+		expect(usageModule).toContain('void 0!==u.reasoningTokens&&(o=!0,i+=u.reasoningTokens)');
 		expect(usageModule).toContain('...void 0!==i?{reasoningTokens:i}:{}');
-		expect(usageModule).toContain('...a?{reasoningTokens:i}:{}');
+		expect(usageModule).toContain('...o?{reasoningTokens:i}:{}');
 	});
 
 	it("retains the historical additive-transform evidence and raw capture provenance", () => {
@@ -141,7 +141,7 @@ describe("installed Cursor SDK turn-ended usage contract", () => {
 			expect(
 				partial.usage.input + partial.usage.cacheRead + partial.usage.cacheWrite + partial.usage.output,
 			).toBe(partial.usage.totalTokens);
-			// Reject the historical 1.0.37 additive total. The installed 1.4.2 total agrees with Pi.
+			// Reject the historical 1.0.37 additive total. The installed 1.5.2 total agrees with Pi.
 			const publishedAdditiveTotal =
 				sample.usage.inputTokens +
 				sample.usage.outputTokens +

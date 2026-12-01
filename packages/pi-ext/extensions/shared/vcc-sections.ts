@@ -1,16 +1,14 @@
 /**
  * Render pi-vcc's buildSections() output as an uncapped summary.
  *
- * pi-vcc 0.11 renamed its section fields (sessionGoal/outstandingContext/
- * userPreferences became earlyRequests/commits/userMessages/trackedCommands).
- * Reading the old names gave undefined and crashed /handoff with
+ * pi-vcc 0.11 renamed its section fields, and 0.12.1 dropped earlyRequests.
+ * Reading a missing name gave undefined and crashed /handoff with
  * "Cannot read properties of undefined (reading 'length')". Missing fields are
- * now treated as empty, so a future rename drops a section instead of crashing.
+ * treated as empty, so a future rename drops a section instead of crashing.
  */
 import type { VccSections } from "@sting8k/pi-vcc/src/core/build-sections";
 
 const SECTION_TITLES: ReadonlyArray<[keyof VccSections, string]> = [
-	["earlyRequests", "Early Session Requests"],
 	["filesAndChanges", "Files And Changes"],
 	["commits", "Commits"],
 	["trackedCommands", "Tracked Commands"],

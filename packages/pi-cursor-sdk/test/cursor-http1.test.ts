@@ -42,19 +42,22 @@ describe("Cursor SDK HTTP/1.1 configuration", () => {
 		expect(sdkImplementation).toMatch(
 			/void 0!==([A-Za-z_$][\w$]*)\.local&&"useHttp1ForAgent"in \1\.local&&\(\w+=\1\.local\.useHttp1ForAgent\?\?void 0\)/,
 		);
-		expect(sdkImplementation).toContain('e.d(r,{Mu:()=>c,it:()=>u,xP:()=>a})');
-		const httpVersionSelection = sdkImplementation.indexOf('httpVersion:o?"1.1":"2"');
+		expect(sdkImplementation).toContain('e.d(r,{Il:()=>c,Mu:()=>m,it:()=>l,xP:()=>u})');
+		const httpVersionSelection = sdkImplementation.indexOf('httpVersion:a?"1.1":"2"');
 		expect(httpVersionSelection).toBeGreaterThan(-1);
 		expect(
 			sdkImplementation.slice(httpVersionSelection - 700, httpVersionSelection),
-		).toContain("const e=(0,er.it)(),n=hr(t)||(e??gr())");
+		).toContain("const e=(0,x.it)(),n=z(t)||(e??j())");
+		const http1Branch = sdkImplementation.slice(httpVersionSelection, httpVersionSelection + 400);
+		expect(http1Branch).toContain("if(!a)return o;");
+		expect(http1Branch).toContain("Bidi SSE transport error:");
 		const cacheKeyStart = sdkImplementation.indexOf("workingDirectory:t.workingDirectory");
 		const cacheKeyEnd = sdkImplementation.indexOf("customSubagents:t.customSubagents", cacheKeyStart);
 		expect(cacheKeyStart).toBeGreaterThan(-1);
 		expect(cacheKeyEnd).toBeGreaterThan(cacheKeyStart);
 		expect(sdkImplementation.slice(cacheKeyStart, cacheKeyEnd)).not.toContain("useHttp1ForAgent");
 		expect(sdkImplementation).toContain(
-			"r.refs-=1,!(r.refs>0||Dr.get(t)!==r)){Dr.delete(t)",
+			"r.refs-=1,!(r.refs>0||Hr.get(t)!==r)){Hr.delete(t)",
 		);
 	});
 
