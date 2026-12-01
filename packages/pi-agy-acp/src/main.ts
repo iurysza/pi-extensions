@@ -24,13 +24,9 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { DIALOG_OPTIONS, DialogMenu, dialogBlocked, type DialogRow } from "./dialogs/index.js";
-import {
-	entriesFromRaw,
-	FALLBACK_MODELS,
-	loadModelCatalogRaw,
-	toPiModel,
-	type AgyModelEntry,
-} from "./models.js";
+import type { AgyModelEntry } from "./models.js";
+import { createAgyModelCatalog, type AgyModelCatalog } from "./model-discovery.js";
+import { formatAgyAuthError } from "./auth.js";
 import type { SessionStore } from "./sessions.js";
 import {
 	APPROVAL_PARK_MS,
@@ -119,22 +115,24 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 
 	const binary = resolveAgyBinary();
 
-	// Discover once at load. Failure is non-fatal: FALLBACK_MODELS keeps the
-	// picker populated so the user gets a clear runtime error from agy rather
-	// than an empty model list. /reload re-runs this and refreshes after an
-	// `agy update`.
-	// loadModelCatalogRaw serves a short-TTL cache (<agentDir>/pi-agy-acp/
-	// models-cache.json) so reloads are instant and only re-spawn in the
-	// background when stale. Derive both catalogs from the same raw text
-	// (provider's slugified Gemini entries + the tool's family/version/tier
-	// entries).
-	const raw = await loadModelCatalogRaw(binary);
-	const discovered = entriesFromRaw(raw);
-const usingFallback = discovered.length === 0;
-	const entries: AgyModelEntry[] = usingFallback ? FALLBACK_MODELS : discovered;
-// Both image blocks (native ACP content blocks) and text are accepted.
-	const modelInput: Array<"text" | "image"> = ["text", "image"];
-		const models = entries.map((e) => toPiModel(e, modelInput));
+	// Live ACP model catalog backed by the on-disk cache (<agentDir>/pi-agy-acp/
+	// models-cache.json). Warm boots read the cache synchronously (< 1 ms) and
+	// never spawn agy at startup; stale caches refresh asynchronously through
+	// Pi's `refreshModels` hook. First run with no cache probes `agy acp` once
+	// so both interactive `/model` and CLI `--model` / `--list-models` work
+	// without a Pi restart. No hardcoded model list exists in code.
+	let fileLogRef: DailyLogger | null = null;
+	const modelCatalog = createAgyModelCatalog({
+		binary,
+		cwd: process.cwd(),
+		onAuthError: (message) => {
+			if (activeUi) activeUi.notify(message, "error");
+			else console.error(`[pi-agy-acp] ${message}`);
+		},
+		log: (event, data, level) => fileLogRef?.log(event, data, level),
+	});
+	await modelCatalog.loadInitial();
+	const entries: AgyModelEntry[] = modelCatalog.entries;
 
 	// failAll reasons the bridge treats as routine (turn end / shutdown
 	// sweep), not faults. Shared by the emitters below and the mcpLog
@@ -148,6 +146,7 @@ const usingFallback = discovered.length === 0;
 	// src/daily-log.ts). Fire-and-forget, secrets redacted, old days pruned.
 	// Support flow: "attach the last days' files from that dir".
 	const fileLog = createDailyLogger({ dir: logsDir() });
+	fileLogRef = fileLog;
 	// Warn tier = user-facing: the default file log keeps ONLY errors (zero
 	// routine disk traffic), so a warn that never reaches the UI is lost.
 	// Every warn toasts here instead; AGY_DEBUG=1 restores the full file
@@ -160,10 +159,12 @@ const usingFallback = discovered.length === 0;
 	fileLog.log = (event, data, level) => {
 		rawFileLog(event, data, level);
 		if (level !== "warn") return;
-		if (event.startsWith("abort:") || event === "connection-exited") return;
+		if (event.startsWith("abort:") || event === "connection-exited" || event === "models-auth-required") return;
 		const d = (data ?? {}) as Record<string, unknown>;
 		let text: string;
-		if (event === "round-trip-fail") {
+		if (event === "auth-required") {
+			text = formatAgyAuthError();
+		} else if (event === "round-trip-fail") {
 			text = `Bridge tool call failed: ${String(d.name ?? "tool")} (${String(d.reason ?? "unknown")})`;
 		} else if (event.startsWith("stall:")) {
 			text = "Antigravity stalled with no output; the turn was stopped";
@@ -181,7 +182,7 @@ const usingFallback = discovered.length === 0;
 	};
 	fileLog.log(
 		"extension-load",
-{ models: models.length, fallback: usingFallback, bridge: loadConfig().bridgeTools },
+		{ models: entries.length, source: modelCatalog.source, bridge: loadConfig().bridgeTools },
 		"info",
 	);
 
@@ -634,17 +635,8 @@ pi.registerProvider("agy", {
 		baseUrl: "agy-bridge://agy",
 		apiKey: "not-used",
 		api: "agy-bridge",
-		models: models.map((m) => ({
-			id: m.id,
-			name: m.name,
-			api: m.api,
-			reasoning: m.reasoning,
-			thinkingLevelMap: m.thinkingLevelMap,
-			input: m.input,
-			cost: m.cost,
-			contextWindow: m.contextWindow,
-			maxTokens: m.maxTokens,
-		})),
+		models: modelCatalog.toProviderModels(),
+		refreshModels: (context) => modelCatalog.refreshModels(context),
 		// pi-ai's provider registry is process-global and every session's factory
 		// call registers again: register the realm's stable dispatcher so each
 		// call routes to its own session's streamSimple.
@@ -654,7 +646,7 @@ pi.registerProvider("agy", {
 	registerAgyCommand(pi, {
 		entries,
 		store,
-		usingFallback,
+		modelCatalog,
 		acpDriver,
 		getMcpPort: () => mcpHandle?.port ?? null,
 		bridgeTools: getBridgeTools,
@@ -722,6 +714,10 @@ const floor = MIN_AGY_ACP_VERSION;
 		currentSessionManager = ctx.sessionManager;
 		realmSession ??= joinRealm();
 		if (ctx.hasUI) activeUi = ctx.ui;
+		modelCatalog.flushPendingAuthError((msg) => {
+			if (ctx.hasUI) ctx.ui.notify(msg, "error");
+			else console.error(`[pi-agy-acp] ${msg}`);
+		});
 // A hand editor never runs /agy: surface parse fallbacks where they
 		// happen (issue #23). Headless sessions keep the stderr record.
 		const configWarnings = loadConfig().parseWarnings;
@@ -1053,7 +1049,7 @@ await acpDriver.close("recycle", "session shutdown");
 interface AgyCommandCtx {
 	entries: AgyModelEntry[];
 	store: SessionStore;
-	usingFallback: boolean;
+	modelCatalog: AgyModelCatalog;
 	acpDriver: AcpDriver;
 getMcpPort: () => number | null;
 	bridgeTools: () => Array<{ name: string }>;
@@ -1103,16 +1099,15 @@ row("bridge tools:", config.bridgeTools),
 
 function statusText(ctx: AgyCommandCtx): string {
 	const config = loadConfig();
-	const source = ctx.usingFallback ? "fallback (agy models failed)" : "discovered";
 	return [
 		"Antigravity bridge",
 "  transport:     agy acp",
-		`  models:        ${ctx.entries.length} ${source}`,
+		`  models:        ${ctx.modelCatalog.statusSummary()}`,
 		...settingsRows(ctx),
 		`  sessions:      ${ctx.store.size} bound`,
 		`  config:        ${configPath()}`,
 		"",
-		"Subcommands:/agy auth, /agy auth-manual, /agy mode plan|accept-edits, /agy readonly on|off, /agy permissions on|off, /agy subagents, /agy quota, /agy artifacts [open <n|name>], /agy tasks [tail <id>], /agy bridge all|mcp|codemode|none,/agy tools [hide|show <name>|reset], /agy digest on|off, /agy system-prompt on|off,/agy timeout <1-1440|off>, /agy clear, /agy doctor",
+		"Subcommands:/agy refresh, /agy auth, /agy auth-manual, /agy mode plan|accept-edits, /agy readonly on|off, /agy permissions on|off, /agy subagents, /agy quota, /agy artifacts [open <n|name>], /agy tasks [tail <id>], /agy bridge all|mcp|codemode|none,/agy tools [hide|show <name>|reset], /agy digest on|off, /agy system-prompt on|off,/agy timeout <1-1440|off>, /agy clear, /agy doctor",
 	].join("\n");
 }
 
@@ -1120,7 +1115,7 @@ function statusText(ctx: AgyCommandCtx): string {
 function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 	pi.registerCommand("agy", {
 		description:
-			"Antigravity provider: doctor (health + settings), settings picker, clear sessions.Usage: /agy [doctor|auth|auth-manual|mode plan|accept-edits|readonly on|off|permissions on|off|subagents|quota|artifacts [open <n|name>]|tasks [tail <id>]|bridge all|mcp|codemode|none|tools [hide|show <name>|reset]|digest on|off|system-prompt on|off|timeout <1-1440|off>|clear]",
+			"Antigravity provider: doctor (health + settings), settings picker, clear sessions.Usage: /agy [refresh|doctor|auth|auth-manual|mode plan|accept-edits|readonly on|off|permissions on|off|subagents|quota|artifacts [open <n|name>]|tasks [tail <id>]|bridge all|mcp|codemode|none|tools [hide|show <name>|reset]|digest on|off|system-prompt on|off|timeout <1-1440|off>|clear]",
 		handler: async (args, cmdCtx: ExtensionCommandContext) => {
 			const ui = cmdCtx.ui;
 			if (ui) ctx.setActiveUi(ui);
@@ -1163,6 +1158,16 @@ function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 				);
 				return;
 			}
+			if (sub === "refresh") {
+				const alreadyReportedAuth = ctx.modelCatalog.lastAuthError !== null;
+				await cmdCtx.modelRegistry.refresh({ force: true, providers: ["agy"] });
+				if (ctx.modelCatalog.lastAuthError) {
+					if (alreadyReportedAuth) ui?.notify(ctx.modelCatalog.lastAuthError, "error");
+				} else {
+					ui?.notify(`Antigravity models refreshed: ${ctx.modelCatalog.statusSummary()}.`, "info");
+				}
+				return;
+			}
 			if (sub === "auth") {
 				ui?.notify(agyAuthenticationMessage(), "info");
 				return;
@@ -1201,7 +1206,7 @@ const cliFloor = MIN_AGY_ACP_VERSION;
 					`  driver:        ${snap.state}${snap.pid ? ` pid=${snap.pid}` : ""}${snap.conversationId ? ` session=${snap.conversationId.slice(0, 8)}` : ""}`,
 					`  driver stats:  spawns=${snap.stats.spawns} turns=${snap.stats.turns} reused=${snap.stats.reused} recycles=${snap.stats.recycles}${snap.stats.lastRecycleReason ? ` (last: ${snap.stats.lastRecycleReason})` : ""}`,
 					`  sessions:      ${ctx.store.size} bound`,
-					`  models:        ${ctx.entries.length} ${ctx.usingFallback ? "FALLBACK (agy models failed)" : "discovered"}`,
+					`  models:        ${ctx.modelCatalog.statusSummary()}`,
 					`  agy cli:       ${describeAgyVersionCheck(cliCheck)} (min ${cliFloor})`,
 					`  config:        ${configPath()}`,
 					`  logs:          ${logsDir()} (attach recent days' files when reporting issues; set AGY_DEBUG=1 to capture details)`,
