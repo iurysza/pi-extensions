@@ -160,7 +160,7 @@ describe("Cursor replay execution", () => {
     assert.equal(executions, 0);
     assert.throws(
       () => wrapped.execute("agy-replay-abc-1", {}, undefined, undefined, undefined),
-      /No recorded Cursor bash result/,
+      /No recorded agy bash result/,
     );
     assert.equal(executions, 0);
   });
