@@ -406,6 +406,69 @@ async function turn2(r: Rig, prompt: string): Promise<TurnOutcome> {
 	return await handle.outcome;
 }
 
+describe("idle guard and timers", () => {
+	test("a silent native tool longer than the inactivity budget does not stall the turn", async () => {
+		const r = rig();
+		const handle = await r.driver.run({
+			cwd: r.dir,
+			model: "gemini-4-neon",
+			effort: undefined,
+			mode: "accept-edits",
+			skipPermissions: true,
+			conversationId: null,
+			prompt: "tool:2500",
+			inactivityMin: 0.02, // 1.2 s
+		});
+		const types: string[] = [];
+		for (;;) {
+			const a = await handle.next();
+			if (a === null) break;
+			types.push(a.type);
+		}
+		const outcome = await handle.outcome;
+		assert.equal(outcome.status, "OK", outcome.error);
+		assert.ok(types.includes("tool_done"));
+	}, 20_000);
+
+	test("the stall guard still fires for silence outside a tool", async () => {
+		const r = rig();
+		const handle = await r.driver.run({
+			cwd: r.dir,
+			model: "gemini-4-neon",
+			effort: undefined,
+			mode: "accept-edits",
+			skipPermissions: true,
+			conversationId: null,
+			prompt: "hang",
+			inactivityMin: 0.02,
+		});
+		for (;;) if ((await handle.next()) === null) break;
+		const outcome = await handle.outcome;
+		assert.equal(outcome.status, "ERROR");
+		assert.match(outcome.error ?? "", /stalled/);
+	}, 20_000);
+
+	test("kill() SIGKILL escalation timer is unref'd (does not hold a quitting pi open) and cleared on exit", async () => {
+		const r = rig({ STAB_IGNORE_EOF: "1" }); // ignores SIGTERM: the escalation fires
+		await turn(r, "echo");
+		const made: NodeJS.Timeout[] = [];
+		const orig = globalThis.setTimeout;
+		globalThis.setTimeout = ((fn: () => void, ms?: number, ...a: unknown[]) => {
+			const t = orig(fn, ms, ...a) as unknown as NodeJS.Timeout;
+			if (ms === 750) made.push(t);
+			return t;
+		}) as typeof setTimeout;
+		try {
+			await r.driver.close("recycle");
+			await until(() => liveServerGroupCount() === 0);
+		} finally {
+			globalThis.setTimeout = orig;
+		}
+		assert.equal(made.length >= 1, true, "escalation timer was created");
+		for (const t of made) assert.equal(t.hasRef(), false, "timer is unref'd");
+	}, 20_000);
+});
+
 describe("7. long sessions do not accumulate state", () => {
 	test("50 turns on one long-lived signal leave no listeners behind", async () => {
 		await until(() => liveServerGroupCount() === 0); // earlier tests' servers finish dying

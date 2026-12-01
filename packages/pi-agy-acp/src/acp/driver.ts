@@ -601,6 +601,10 @@ export class AcpDriver implements TurnDriver {
 				}
 				const entry = { name: mapped.name, args: mapped.args, diff: mapped.diff, mcpServer: mapped.mcpServer };
 				turn.toolCalls.set(mapped.toolCallId, entry);
+				// A native tool can run silently for longer than the inactivity
+				// budget (builds, installs). Pause the stall guard while one is
+				// open; the overall deadline still bounds the turn.
+				this.#clearIdle(turn);
 				this.#emit(turn, { type: "tool_start", name: mapped.name, args: mapped.args, mcpServer: mapped.mcpServer, toolCallId: mapped.toolCallId, frame: mapped.frame });
 				return;
 			}
@@ -616,6 +620,7 @@ export class AcpDriver implements TurnDriver {
 					turn.toolCalls.clear();
 				}
 				turn.toolCalls.delete(mapped.toolCallId);
+				if (turn.toolCalls.size === 0) this.#armIdle(turn);
 				const name = entry?.name ?? "tool";
 				const args = entry?.args ?? {};
 				// Native diff from the stored tool_call frame; the update's own
@@ -626,6 +631,7 @@ export class AcpDriver implements TurnDriver {
 			case "tool_error": {
 				const entry = turn.toolCalls.get(mapped.toolCallId);
 				turn.toolCalls.delete(mapped.toolCallId);
+				if (turn.toolCalls.size === 0) this.#armIdle(turn);
 				const name = entry?.name ?? "tool";
 				// Only native failures feed the silent-failure note: bridge tool
 				// errors are pi's own parking surface (the provider already surfaces
@@ -768,6 +774,8 @@ export class AcpDriver implements TurnDriver {
 					this.#teardownAbort(turn);
 				}
 			}, 250);
+			// unref: this safety net must not hold a quitting pi open.
+			check.unref?.();
 		} catch (err) {
 			this.#log("cancel-failed", { message: describe(err) });
 			this.#teardownAbort(turn);
@@ -893,6 +901,7 @@ export class AcpDriver implements TurnDriver {
 	#armIdle(turn: ActiveTurn): void {
 		if (turn.idleTimer) clearTimeout(turn.idleTimer);
 		if (turn.parks > 0) return; // parked: idle timer resumes on unpark
+		if (turn.toolCalls.size > 0) return; // a native tool is open: re-armed when the last one ends
 		const idleMs = this.#idleBudgetMs(turn);
 		// 0 disables the stall guard (config inactivityTimeoutMin: 0).
 		if (idleMs <= 0) return;
