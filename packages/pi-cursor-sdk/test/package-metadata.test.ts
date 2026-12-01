@@ -86,17 +86,17 @@ describe("package metadata cutover baselines", () => {
 	});
 
 	it("pins Cursor SDK exactly", () => {
-		expect(packageJson.dependencies["@cursor/sdk"]).toBe("1.4.2");
-		expect(lockPackageVersion("@cursor/sdk")).toBe("1.4.2");
-		expect(readInstalledPackageVersion("@cursor/sdk")).toBe("1.4.2");
+		expect(packageJson.dependencies["@cursor/sdk"]).toBe("1.5.2");
+		expect(lockPackageVersion("@cursor/sdk")).toBe("1.5.2");
+		expect(readInstalledPackageVersion("@cursor/sdk")).toBe("1.5.2");
 	});
 
 	it("ships an exact MCP/Hono bundledDependencies closure for published installs", () => {
 		expect(packageJson.dependencies["@modelcontextprotocol/sdk"]).toBe("1.32.2");
 		expect(lockPackageVersion("@modelcontextprotocol/sdk")).toBe("1.32.2");
-		expect(packageJson.dependencies["@hono/node-server"]).toBe("2.1.9");
-		expect(lockPackageVersion("@hono/node-server")).toBe("2.1.9");
-		expect(readInstalledPackageVersion("@hono/node-server")).toBe("2.1.9");
+		expect(packageJson.dependencies["@hono/node-server"]).toBe("2.1.11");
+		expect(lockPackageVersion("@hono/node-server")).toBe("2.1.11");
+		expect(readInstalledPackageVersion("@hono/node-server")).toBe("2.1.11");
 		expect(packageJson.bundledDependencies).toEqual([...BUNDLED_MCP_HONO_CLOSURE]);
 	});
 
@@ -114,19 +114,20 @@ describe("package metadata cutover baselines", () => {
 
 		expect(sdkTransportDts).toContain("Node");
 		expect(sdkTransportDts).toContain("`@connectrpc/connect-node`");
+		// 1.5.2 bundles Connect inside the SDK. The published package no longer depends on the siblings.
 		const sdkDependencies = packageLock.packages["node_modules/@cursor/sdk"]?.dependencies;
-		expect(sdkDependencies?.["@connectrpc/connect"]).toBe("^1.6.1");
-		expect(sdkDependencies?.["@connectrpc/connect-web"]).toBe("^1.6.1");
+		expect(sdkDependencies?.["@connectrpc/connect"]).toBeUndefined();
+		expect(sdkDependencies?.["@connectrpc/connect-web"]).toBeUndefined();
 		expect(sdkDependencies?.["@connectrpc/connect-node"]).toBeUndefined();
 		expect(packageJson.dependencies["@connectrpc/connect-node"]).toBeUndefined();
-		expect(lockPackageVersion("@connectrpc/connect")).toBe("1.7.0");
-		expect(lockPackageVersion("@connectrpc/connect-web")).toBe("1.7.0");
+		expect(lockPackageVersion("@connectrpc/connect")).toBeUndefined();
+		expect(lockPackageVersion("@connectrpc/connect-web")).toBeUndefined();
 		expect(lockPackageVersion("@connectrpc/connect-node")).toBeUndefined();
 	});
 
 	it("keeps installed ConnectRPC transport siblings aligned", () => {
-		expect(lockPackageVersion("@connectrpc/connect")).toBe("1.7.0");
-		expect(lockPackageVersion("@connectrpc/connect-web")).toBe("1.7.0");
+		expect(lockPackageVersion("@connectrpc/connect")).toBeUndefined();
+		expect(lockPackageVersion("@connectrpc/connect-web")).toBeUndefined();
 		expect(lockPackageVersion("@connectrpc/connect-node")).toBeUndefined();
 	});
 
@@ -176,7 +177,7 @@ describe("package metadata cutover baselines", () => {
 			};
 			expect(packedPackageJson.bundledDependencies).toEqual([...BUNDLED_MCP_HONO_CLOSURE]);
 			expect(packedPackageJson.dependencies?.["@modelcontextprotocol/sdk"]).toBe("1.32.2");
-			expect(packedPackageJson.dependencies?.["@hono/node-server"]).toBe("2.1.9");
+			expect(packedPackageJson.dependencies?.["@hono/node-server"]).toBe("2.1.11");
 
 			const hostRoot = join(tempRoot, "host");
 			const hostNodeModules = join(hostRoot, "node_modules");
@@ -204,7 +205,7 @@ describe("package metadata cutover baselines", () => {
 			const resolvedVersion = (
 				JSON.parse(readFileSync(join(bundledHonoRoot, "package.json"), "utf8")) as { version: string }
 			).version;
-			expect(resolvedVersion).toBe("2.1.9");
+			expect(resolvedVersion).toBe("2.1.11");
 		} finally {
 			rmSync(tempRoot, { recursive: true, force: true });
 		}
