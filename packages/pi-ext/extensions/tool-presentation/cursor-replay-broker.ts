@@ -45,11 +45,16 @@ function parseDelivery(
   return delivery as CursorReplayDelivery;
 }
 
+/** Provider label for error text, from the replay id prefix. */
+export function replayProviderLabel(toolCallId: string): string {
+  return toolCallId.startsWith("agy-replay-") ? "agy" : "Cursor";
+}
+
 function replayErrorMessage(delivery: CursorReplayDelivery): string {
   for (const entry of delivery.result.content) {
     if (entry.type === "text" && typeof entry.text === "string" && entry.text.trim()) return entry.text.trim();
   }
-  return `Recorded Cursor ${delivery.toolName} replay failed`;
+  return `Recorded ${replayProviderLabel(delivery.toolCallId)} ${delivery.toolName} replay failed`;
 }
 
 export function isCursorReplayCall(toolCallId: string): boolean {
@@ -87,7 +92,7 @@ export function createCursorReplayBroker(events: ExtensionAPI["events"]) {
     consume(toolCallId: string, toolName: string): CursorReplayResult | undefined {
       if (!isCursorReplayCall(toolCallId)) return undefined;
       if (!REPLAY_TOOL_NAMES.has(toolName)) {
-        throw new Error(`Cursor replay cannot target unsupported tool ${toolName}.`);
+        throw new Error(`${replayProviderLabel(toolCallId)} replay cannot target unsupported tool ${toolName}.`);
       }
 
       let delivery: CursorReplayDelivery | undefined;
@@ -101,7 +106,7 @@ export function createCursorReplayBroker(events: ExtensionAPI["events"]) {
         },
       });
       if (!delivery) {
-        throw new Error(`No recorded Cursor ${toolName} result was available. This replay-only call never executes the underlying tool.`);
+        throw new Error(`No recorded ${replayProviderLabel(toolCallId)} ${toolName} result was available. This replay-only call never executes the underlying tool.`);
       }
       if (delivery.isError) throw new Error(replayErrorMessage(delivery));
       return {
