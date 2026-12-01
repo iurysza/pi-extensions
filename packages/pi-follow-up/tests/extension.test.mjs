@@ -138,7 +138,7 @@ test("passes configured helper settings and only recent conversational context",
   assert.equal(request.requestContext.systemPrompt, "Custom prompt");
   assert.equal(request.options.reasoningEffort, "minimal");
   assert.equal(request.options.toolChoice, "required");
-  assert.equal(request.requestContext.tools[0].constrainedSampling.strict, "require");
+  assert.equal(request.requestContext.tools[0].constrainedSampling.strict, "prefer");
   assert.equal(request.requestContext.tools[0].parameters.properties.suggestions.minItems, 4);
   assert.equal(request.requestContext.tools[0].parameters.properties.suggestions.maxItems, 4);
   assert.deepEqual(request.requestContext.messages.map((message) => [message.role, message.content[0].text]), [

@@ -144,6 +144,8 @@ export async function renderChart(params: RenderParams, outDir = path.join(tmpdi
 
 const opSchema = {
   type: "array",
+  // Copilot's Gemini backend rejects array schemas without `items` (400 invalid_request_body).
+  items: {},
   minItems: 1,
   maxItems: 3,
   description: "[method, args[], kwargs?]",
