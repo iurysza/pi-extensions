@@ -28,7 +28,7 @@ Pi's `AbortSignal` sends `session/cancel` once. agy settles the prompt as `cance
 | --- | --- |
 | `/quit`, `session_shutdown` | `driver.close()` SIGTERMs the process group, then SIGKILL after 750 ms |
 | `process.exit`, uncaught exit | exit hook SIGKILLs every live group and removes its pid record and staged home |
-| SIGINT / SIGTERM | Pi's own handler runs shutdown; with no handler, the hook in `registerExitCleanup` kills the groups and re-raises |
+| SIGINT / SIGTERM | Pi's own handler runs shutdown, then the exit hook tidies up. With no host handler, the ONE shared handler in `registerExitCleanup` runs every registered cleanup (bridge config dir, agy groups, pid records, staged homes) and re-raises. Registrations share one list, so the bridge registering first no longer hides the connection cleanup. |
 | SIGKILL (nothing runs) | agy exits when its stdin closes (measured on agy 1.5.21, also mid-stream). Backstop: `acp-pids/<pi pid>-<agy pid>.json`, swept at the next Pi start |
 
 The sweep kills a recorded server only if its owner Pi is dead, the pid is alive, and its command line still contains the recorded needles (binary name and `acp`), so a reused pid is left alone. The loopback MCP server lives inside Pi and closes with it.
