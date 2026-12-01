@@ -35,6 +35,17 @@ export const miscSpecs: Record<string, CardSpec> = {
     },
     errorSummary: (r) => resultText(r).split("\n").find((l) => /^error\s*:/i.test(l.trim()))?.trim() ?? (typeof r.details?.error === "string" ? r.details.error : firstLine(r)),
     expanded: (r) => (r.details?.diffString ?? r.details?.diff ?? r.details?.expandedText ?? resultText(r)).split("\n") },
+  // Replay-only activity card the pi-agy-acp package emits for agy native work Pi has no tool for (web search, todos, MCP calls).
+  agy: { ...base, icon: "\u{f02a4}", color: MAGENTA, label: "agy", headline: (a) => oneLine(a.activityTitle) || "activity",
+    target: () => "",
+    running: () => "running", failed: (r) => detailsError(r) || !!r.isError,
+    summary: (r, a) => {
+      const d = r.details ?? {};
+      const lines = typeof d.linesAdded === "number" || typeof d.linesRemoved === "number" ? `+${d.linesAdded ?? 0}/-${d.linesRemoved ?? 0}` : "";
+      return joinFacts(oneLine(d.summary ?? a.activitySummary) || firstLine(r), lines) || "completed";
+    },
+    errorSummary: (r) => resultText(r).split("\n").find((l) => /^error\s*:/i.test(l.trim()))?.trim() ?? (typeof r.details?.error === "string" ? r.details.error : firstLine(r)),
+    expanded: (r) => (r.details?.diffString ?? r.details?.diff ?? r.details?.expandedText ?? resultText(r)).split("\n") },
   cursor_activate_skill: { ...base, icon: "󱐋", color: MAGENTA, label: "cursor", headline: () => "activate skill", target: (a) => a.name,
     summary: (r) => count(r.details?.resources?.length, "resources") },
   ask_user: { ...base, icon: "󱜸", color: BLUE, label: "ask", headline: (a) => a.question,

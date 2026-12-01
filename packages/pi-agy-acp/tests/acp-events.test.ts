@@ -4,7 +4,15 @@
 
 import { describe, test } from "vitest";
 import assert from "node:assert/strict";
-import { frameCarriesUsage, KNOWN_STOP_REASONS, mapStopReason, mapUpdate, TextAccumulator, toolName } from "../src/acp/events.js";
+import { frameCarriesUsage, KNOWN_STOP_REASONS, mapStopReason, mapUpdate as mapUpdateWithFrame, TextAccumulator, toolName } from "../src/acp/events.js";
+
+/** Existing cases pin the driver-facing fields; the display-only `frame` has
+ *  its own cases at the end of this file. */
+const mapUpdate = (update: unknown) => {
+	const mapped = mapUpdateWithFrame(update);
+	if (mapped && "frame" in mapped) delete mapped.frame;
+	return mapped;
+};
 
 
 describe("acp/events frameCarriesUsage", () => {
@@ -392,5 +400,33 @@ describe("acp/events TextAccumulator", () => {
 
 		assert.equal(emitted.join(""), "Here is the real answer.");
 		assert.equal(acc.text, "Here is the real answer.");
+	});
+});
+
+describe("acp/events tool frame facts (replay)", () => {
+	test("tool_call carries kind, title and locations", () => {
+		const m = mapUpdateWithFrame({
+			sessionUpdate: "tool_call",
+			toolCallId: "c1",
+			name: "read_file",
+			kind: "read",
+			title: "File notes.txt",
+			locations: [{ path: "/w/notes.txt" }],
+			rawInput: { Path: "/w/notes.txt" },
+		});
+		assert.deepEqual(m && "frame" in m ? m.frame : undefined, { kind: "read", title: "File notes.txt", locations: ["/w/notes.txt"] });
+	});
+
+	test("completed update carries rawOutput objects untouched", () => {
+		const m = mapUpdateWithFrame({
+			sessionUpdate: "tool_call_update",
+			toolCallId: "c2",
+			status: "completed",
+			kind: "execute",
+			title: "ls",
+			rawOutput: { output: "x", exit_code: 1 },
+			content: [{ type: "content", content: { type: "text", text: "x" } }],
+		});
+		assert.deepEqual(m && "frame" in m ? m.frame?.rawOutput : undefined, { output: "x", exit_code: 1 });
 	});
 });

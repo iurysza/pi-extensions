@@ -1,0 +1,55 @@
+{
+  "agy": "1.5.21",
+  "description": "Native run_command: completed, rawOutput object {output, exit_code}",
+  "frames": [
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "call_16315512181506257608",
+      "name": "run_command",
+      "args": {
+        "CommandLine": "echo probe-ok && ls",
+        "WaitMsBeforeAsync": 5000,
+        "toolSummary": "Echo probe and list directory"
+      },
+      "status": "in_progress",
+      "kind": "execute",
+      "title": "echo probe-ok && ls",
+      "rawInput": {
+        "CommandLine": "echo probe-ok && ls",
+        "WaitMsBeforeAsync": 5000,
+        "toolSummary": "Echo probe and list directory"
+      }
+    },
+    {
+      "sessionUpdate": "tool_call_update",
+      "toolCallId": "call_16315512181506257608",
+      "name": "run_command",
+      "args": {
+        "CommandLine": "echo probe-ok && ls",
+        "WaitMsBeforeAsync": 5000,
+        "toolSummary": "Echo probe and list directory"
+      },
+      "status": "completed",
+      "kind": "execute",
+      "title": "echo probe-ok && ls",
+      "rawInput": {
+        "CommandLine": "echo probe-ok && ls",
+        "WaitMsBeforeAsync": 5000,
+        "toolSummary": "Echo probe and list directory"
+      },
+      "rawOutput": {
+        "output": "Created At: 2026-12-01T23:47:41+01:00\nCompleted At: 2026-12-01T23:47:42+01:00\nCommand exited with code 0.\n\nCommand output:\nprobe-ok\r\nhello.txt\tnotes.txt\tsub\r\n",
+        "exit_code": 0
+      },
+      "content": [
+        {
+          "type": "content",
+          "content": {
+            "type": "text",
+            "text": "Created At: 2026-12-01T23:47:41+01:00\nCompleted At: 2026-12-01T23:47:42+01:00\nCommand exited with code 0.\n\nCommand output:\nprobe-ok\r\nhello.txt\tnotes.txt\tsub\r\n"
+          }
+        }
+      ]
+    }
+  ]
+}

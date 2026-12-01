@@ -1,0 +1,48 @@
+{
+  "agy": "1.5.21",
+  "description": "A call through our own loopback bridge: also framed by agy; replay must drop it",
+  "frames": [
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "call_7703016455180479452",
+      "name": "mcp_pi-bridge_bridge_echo",
+      "args": {
+        "text": "ping",
+        "toolSummary": "Echo ping via bridge"
+      },
+      "status": "in_progress",
+      "kind": "other",
+      "title": "Run mcp_pi-bridge_bridge_echo",
+      "rawInput": {
+        "text": "ping",
+        "toolSummary": "Echo ping via bridge"
+      }
+    },
+    {
+      "sessionUpdate": "tool_call_update",
+      "toolCallId": "call_7703016455180479452",
+      "name": "mcp_pi-bridge_bridge_echo",
+      "args": {
+        "text": "ping",
+        "toolSummary": "Echo ping via bridge"
+      },
+      "status": "completed",
+      "kind": "other",
+      "title": "Run mcp_pi-bridge_bridge_echo",
+      "rawInput": {
+        "text": "ping",
+        "toolSummary": "Echo ping via bridge"
+      },
+      "rawOutput": "echo: ping",
+      "content": [
+        {
+          "type": "content",
+          "content": {
+            "type": "text",
+            "text": "echo: ping"
+          }
+        }
+      ]
+    }
+  ]
+}

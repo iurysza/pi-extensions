@@ -106,6 +106,7 @@ import {
 	serializeToolSchema,
 } from "./bridge-catalog.js";
 import { withDialogLock } from "./dialog-lock.js";
+import { registerAgyReplay } from "./replay/register.js";
 
 function resolveAgyBinary(): string {
 	return process.env.AGY_BIN || "agy";
@@ -606,11 +607,14 @@ acpDriver.onTurnEnd = onTurnEnd;
 			fileLog.log("handoff-toast-error", { error: err instanceof Error ? err.message : String(err) }, "warn");
 		}
 	});
+	// Native tool replay: real Pi cards for agy's own tool calls (src/replay).
+	const replay = registerAgyReplay(pi);
 	const streamSimple = createStreamSimple({
 		entries,
 		store,
 			driver: acpDriver,
 			roundTrips,
+			replay,
 			onNativeEvent,
 		onNativeBackground: (info) => armConversationWatcher(info.conversationId, info.turnStartMs),
 		roster,

@@ -134,6 +134,37 @@ describe("Cursor replay execution", () => {
     assert.equal(executions, 0);
   });
 
+  it("serves agy-replay ids through the same consume protocol", async () => {
+    const events = fakeEvents();
+    const broker = createCursorReplayBroker(events);
+    assert.equal(broker.isReplayCall("agy-replay-abc-1"), true);
+    assert.equal(broker.isReplayCall("call_123"), false);
+    const producer = registerProducer(events, new Map([
+      ["agy-replay-abc-1", {
+        isError: false,
+        result: { content: [{ type: "text", text: "from agy" }], terminate: false },
+      }],
+    ]));
+    producer.register();
+    let executions = 0;
+    const wrapped = wrapSourceForCursorReplay(sourceTool("bash", () => {
+      executions += 1;
+      return { content: [{ type: "text", text: "native" }] };
+    }), (id, name) => broker.consume(id, name));
+
+    assert.deepEqual(await wrapped.execute("agy-replay-abc-1", {}, undefined, undefined, undefined), {
+      content: [{ type: "text", text: "from agy" }],
+      details: undefined,
+      terminate: false,
+    });
+    assert.equal(executions, 0);
+    assert.throws(
+      () => wrapped.execute("agy-replay-abc-1", {}, undefined, undefined, undefined),
+      /No recorded Cursor bash result/,
+    );
+    assert.equal(executions, 0);
+  });
+
   it("fails closed for missing replay state on every built-in", () => {
     const events = fakeEvents();
     const broker = createCursorReplayBroker(events);

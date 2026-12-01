@@ -37,6 +37,8 @@ function isCoreBuiltin(tool: BridgeToolInfo): boolean {
 const BRIDGE_INTERNAL_TOOLS = new Set([
 	// Delegation tool from another package: agy must not call itself back.
 	"AskAntigravity",
+	// Replay-only card tool (src/replay): never callable by agy.
+	"agy",
 	POLL_TOOL_NAME,
 	ACTIVATE_SKILL_TOOL_NAME,
 	TOOL_INFO_TOOL_NAME,

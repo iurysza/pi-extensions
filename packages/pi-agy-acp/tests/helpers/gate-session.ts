@@ -93,6 +93,7 @@ export async function startSession(
 		getSettings: typeof settings === "function" ? settings : () => settings,
 		getAllTools: () => [],
 		getActiveTools: () => [],
+		events: { on: () => () => {}, emit: () => {} },
 		on: (name: string, handler: Handler) => {
 			(handlers[name] ??= []).push(handler);
 		},

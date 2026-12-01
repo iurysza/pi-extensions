@@ -56,6 +56,7 @@ async function startupNotes(agentDir: string): Promise<string[]> {
 	const handlers: Record<string, Handler[]> = {};
 	const pi = nooped({
 		registerTool: () => {},
+		events: { on: () => () => {}, emit: () => {} },
 		on: (name: string, handler: Handler) => {
 			(handlers[name] ??= []).push(handler);
 		},
