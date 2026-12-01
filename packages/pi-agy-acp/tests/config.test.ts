@@ -176,9 +176,9 @@ test("config: boolean junk falls back to the per-key default with a parse warnin
 	const p = tmpConfig();
 	try {
 		withoutAgyEnvs(() => {
-			// Per-key defaults: skipPermissions true, digest true, systemPrompt true.
+			// Per-key defaults: skipPermissions false, digest true, systemPrompt true.
 			const cases: Array<[string, unknown, boolean]> = [
-				["skipPermissions", "maybe", true],
+				["skipPermissions", "maybe", false],
 				["digest", 7, true],
 				["digest", "", true],
 				["systemPrompt", [], true],
@@ -390,7 +390,7 @@ test("config: string booleans take the /agy vocabulary, JSON numbers 0/1 count (
 
 			fs.writeFileSync(p, JSON.stringify({ skipPermissions: 2 }));
 			const junk = loadConfig(p);
-			assert.equal(junk.skipPermissions, true, "junk numbers fall back to the safe default");
+			assert.equal(junk.skipPermissions, false, "junk numbers fall back to the safe default");
 			assert.ok(junk.parseWarnings?.some((w) => w.includes("skipPermissions")), "junk number warns");
 		});
 	} finally {
@@ -560,5 +560,25 @@ test("config: handoff mode defaults to digest, env and file opt into sync, junk 
 		});
 	} finally {
 		fs.rmSync(p, { force: true });
+	}
+});
+
+test("skipPermissions defaults to false; the file and AGY_SKIP_PERMISSIONS opt in", () => {
+	const p = tmpConfig();
+	try {
+		withoutAgyEnvs(() => {
+			assert.equal(loadConfig(p).skipPermissions, false, "no file: prompt in Pi, reject when headless");
+			fs.writeFileSync(p, JSON.stringify({ skipPermissions: true }));
+			assert.equal(loadConfig(p).skipPermissions, true);
+			fs.writeFileSync(p, JSON.stringify({}));
+			process.env.AGY_SKIP_PERMISSIONS = "1";
+			try {
+				assert.equal(loadConfig(p).skipPermissions, true);
+			} finally {
+				delete process.env.AGY_SKIP_PERMISSIONS;
+			}
+		});
+	} finally {
+		fs.rmSync(path.dirname(p), { recursive: true, force: true });
 	}
 });

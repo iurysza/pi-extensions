@@ -55,6 +55,7 @@ import { detectPermissionGateExtensions, resolveGateMode } from "./approval-dete
 import { hookScriptSource, removeGateHooks, stageGateHooks, sweepWorkspaceGateGroups } from "./approval-hook.js";
 import { AcpDriver } from "./acp/driver.js";
 import { sweepStagedAgyHomes } from "./acp/home.js";
+import { sweepOrphanAcpProcesses } from "./acp/process-registry.js";
 import { agyAuthenticationMessage, agyMissingMessage, isAgyInstalled } from "./agy-install.js";
 import { createAgySetupOffer } from "./agy-setup.js";
 import { ensureQueuedMessagesDefaults } from "./queued-messages.js";
@@ -238,13 +239,19 @@ let agySetupOffer: (() => Promise<void>) | null = null;
 		// (esc and headless deny fail-closed) under the shared dialog lock.
 		permissionPolicy: () => (loadConfig().approvals.mode === "allow" ? "auto" : "deny"),
 		gateActive: () => gateActive,
-		onPermissionRequest: async (req) => {
+		// Print mode and RPC without UI have no activeUi: request_permission then
+		// fails closed at once in the connection (no park, no idle wait).
+		interactive: () => activeUi !== null && loadConfig().approvals.mode !== "deny",
+		onPermissionRequest: async (req, signal) => {
 			const ui = activeUi;
-			if (loadConfig().approvals.mode === "deny" || !ui) return undefined;
+			if (loadConfig().approvals.mode === "deny" || !ui || signal.aborted) return undefined;
 			return await withDialogLock(async () => {
+				// Queued behind another dialog while the request was cancelled
+				// (Esc, park timeout): do not open a dialog nobody waits for.
+				if (signal.aborted) return undefined;
 				const labels = req.options.map((o) => o.name ?? o.kind ?? o.optionId ?? "?");
 				const title = req.toolCall?.title ? `agy requests: ${req.toolCall.title}` : "agy requests permission";
-				const picked = await ui.select(title, labels);
+				const picked = await ui.select(title, labels, { signal });
 				if (picked === undefined) return undefined;
 				const idx = labels.indexOf(picked);
 				return idx >= 0 ? (req.options[idx]?.optionId ?? undefined) : undefined;
@@ -773,6 +780,14 @@ const floor = MIN_AGY_ACP_VERSION;
 		// Sweep crashed sessions even when the bridge is disabled.
 sweepStaleBridgeDirs();
 		sweepStagedAgyHomes();
+		// A pi that was SIGKILLed leaves its agy to exit on stdin EOF; kill any
+		// server that did not (owner dead, command line still ours).
+		try {
+			const swept = sweepOrphanAcpProcesses();
+			if (swept.killed.length > 0) fileLog.log("orphan-acp-swept", { pids: swept.killed }, "warn");
+		} catch (err) {
+			fileLog.log("orphan-acp-sweep-error", { error: err instanceof Error ? err.message : String(err) }, "warn");
+		}
 		// Start the bridge unless the user turned it off. No patch gate, no
 		// consent flow: calls route through pi's normal toolUse loop. The
 		// approval gate rides the same listener, so an active gate keeps it
@@ -1076,7 +1091,7 @@ bridgeTools?: BridgeTools;
 
 function settingsRows(ctx: AgyCommandCtx): string[] {
 	const config = loadConfig();
-	const perm = config.skipPermissions ? "auto-approved (DANGEROUS)" : "prompt (hangs in -p)";
+	const perm = config.skipPermissions ? "auto-approved (DANGEROUS)" : "prompt in Pi, reject when headless";
 	// padEnd keyed to the longest label ("AskAntigravity thinking:") so the
 	// value column stays aligned as labels grow. Doctor-only state (engine,
 	// models, sessions, config path) lives in /agy doctor, not here: one
@@ -1475,7 +1490,7 @@ if (val === "plan") {
 					const warn = next.skipPermissions ? "\nWARNING: agy can now run arbitrary commands without review." : "";
 					ui?.notify(`permissions: ${next.skipPermissions ? "auto-approved (DANGEROUS)" : "prompt"}${warn}`, next.skipPermissions ? "warning" : "info");
 				} else {
-					ui?.notify(`permissions: ${loadConfig().skipPermissions ? "auto-approved (DANGEROUS)" : "prompt"}\nusage: /agy permissions on|off\n(off hangs any run_command in non-interactive mode)`, "info");
+					ui?.notify(`permissions: ${loadConfig().skipPermissions ? "auto-approved (DANGEROUS)" : "prompt in Pi, reject when headless"}\nusage: /agy permissions on|off\n(off: agy requests open a Pi dialog; headless runs reject them)`, "info");
 				}
 				return;
 			}
@@ -1593,7 +1608,7 @@ async function openAgyPicker(ui: ExtensionUIContext, ctx: AgyCommandCtx): Promis
 			id: "permissions",
 			label: "Permissions",
 			description:
-				"auto-approved: --dangerously-skip-permissions (required so commands don't hang in -p mode). prompt: agy asks y/n (hangs non-interactively).",
+				"auto-approved: every agy permission request is allowed (DANGEROUS). prompt: requests open a Pi dialog, or are rejected at once when Pi is headless.",
 			currentValue: config.skipPermissions ? "auto-approved" : "prompt",
 			values: ["auto-approved", "prompt"],
 		},
