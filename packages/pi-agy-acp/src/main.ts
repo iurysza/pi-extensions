@@ -46,6 +46,7 @@ import { preemptParkedTurnForCompaction } from "./compaction-preempt.js";
 import { PollRunFolder, type PollRunData } from "./poll-fold.js";
 import {
 	createShadowTool,
+	gateShadowsNotOwned,
 	stripMarkerFields,
 	bashSettingsOptions,
 	type AnyToolDefinition,
@@ -1023,11 +1024,19 @@ if (mode !== "off") {
 							createShadowTool(base, policy, { verifyTicket: (t) => handle.approvals.has(t) }),
 						);
 					}
-					// The park is wired ONLY after the shadows are registered: an
-					// approval toolUse must never dispatch to the REAL builtin and
-					// execute locally.
-					roundTrips.approvalPark = handle.approvals;
-					gateUnavailable = undefined;
+					// The park is wired ONLY after the shadows are registered AND
+					// ours: pi keeps the first registration of a tool name, so an
+					// extension loaded earlier (tool-presentation) can silently
+					// own bash/write/edit. An approval toolUse would then run the
+					// real builtin locally, so the gate stays unavailable.
+					const foreign = gateShadowsNotOwned(pi.getAllTools());
+					if (foreign.length > 0) {
+						gateUnavailable = `another extension owns the pi ${foreign.join("/")} tool, so the gate's shadow tools are not active`;
+						fileLog.log("gate-shadow-not-owned", { tools: foreign }, "error");
+					} else {
+						roundTrips.approvalPark = handle.approvals;
+						gateUnavailable = undefined;
+					}
 				}
 			}
 		} else {

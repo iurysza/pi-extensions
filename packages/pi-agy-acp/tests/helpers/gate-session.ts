@@ -53,6 +53,7 @@ export interface GateSession {
 export async function startSession(
 	config: Record<string, unknown>,
 	settings: { shellCommandPrefix?: string; shellPath?: string } | (() => never),
+	opts: { foreignTools?: string[] } = {},
 ): Promise<GateSession> {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-gate-"));
 	const agentDir = path.join(dir, "agent");
@@ -91,7 +92,14 @@ export async function startSession(
 			providerDef = def;
 		},
 		getSettings: typeof settings === "function" ? settings : () => settings,
-		getAllTools: () => [],
+		// Pi keeps the FIRST registration of a name: foreignTools simulates an
+		// extension loaded earlier (tool-presentation) that already owns them.
+		getAllTools: () => [
+			...(opts.foreignTools ?? []).map((name) => ({ name, parameters: { type: "object", properties: { command: {} } } })),
+			...[...tools.values()]
+				.filter((t) => !(opts.foreignTools ?? []).includes(t.name))
+				.map((t) => ({ name: t.name, parameters: t.parameters })),
+		],
 		getActiveTools: () => [],
 		events: { on: () => () => {}, emit: () => {} },
 		on: (name: string, handler: Handler) => {

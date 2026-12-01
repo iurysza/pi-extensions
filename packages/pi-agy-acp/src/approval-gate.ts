@@ -42,6 +42,29 @@ export const MARKER_FIELDS = [GATE_MARKER, "__agyTicket", "__agyTool"] as const;
 
 export type AnyToolDefinition = ToolDefinition<any, any, any>;
 
+/** Replay cards (agy-replay-*, cursor-replay-*) are display-only records of
+ *  work agy already did. They must never reach a shadow tool's real builtin. */
+function isReplayCallId(id: string): boolean {
+	return id.startsWith("agy-replay-") || id.startsWith("cursor-replay-");
+}
+
+/** The builtins the gate shadows. */
+export const GATE_SHADOW_NAMES = ["bash", "write", "edit"] as const;
+
+/** Pi resolves a tool name registered by several extensions to the FIRST
+ *  registration. The gate is only real when the active bash/write/edit are our
+ *  shadows, which carry the marker property in their schema (ToolInfo strips
+ *  execute but keeps parameters). Returns the names another extension owns. */
+export function gateShadowsNotOwned(
+	tools: ReadonlyArray<{ name: string; parameters?: unknown }>,
+): string[] {
+	return GATE_SHADOW_NAMES.filter((name) => {
+		const info = tools.find((t) => t.name === name);
+		const props = (info?.parameters as { properties?: Record<string, unknown> } | undefined)?.properties;
+		return !(props && GATE_MARKER in props);
+	});
+}
+
 export interface GateDecision {
 	allow: boolean;
 	reason?: string;
@@ -182,6 +205,13 @@ export function createShadowTool(base: AnyToolDefinition, policy: GatePolicy, op
 		ctx: ExtensionToolContext,
 	): Promise<AgentToolResult<unknown>> => {
 		const p = (params ?? {}) as Record<string, unknown>;
+		// Fail closed: a replay card routed here (the shadow won the tool name
+		// over tool-presentation) would run the command a second time.
+		if (isReplayCallId(toolCallId)) {
+			throw new Error(
+				`approval gate: refusing to execute replay card ${toolCallId}; the native tool already ran inside agy.`,
+			);
+		}
 		if (p[GATE_MARKER] !== true) {
 			return base.execute(toolCallId, stripMarkerFields(p), signal, onUpdate, ctx);
 		}

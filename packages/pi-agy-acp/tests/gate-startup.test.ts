@@ -149,3 +149,50 @@ test("gate startup: a staged gate clears the turn refusal", { timeout: 30000 }, 
 		await session.shutdown();
 	}
 });
+
+async function turnError(session: Awaited<ReturnType<typeof startSession>>): Promise<string> {
+	assert.ok(session.providerDef?.streamSimple, "session_start must register the provider");
+	const stream = session.providerDef.streamSimple(
+		{ ...probeModel },
+		normalizeContext({
+			systemPrompt: undefined,
+			messages: [{ role: "user", content: "gate probe", timestamp: Date.now() }],
+		}),
+		{ cwd: process.cwd() } as unknown as SimpleStreamOptions,
+	);
+	let text = "";
+	for await (const ev of stream) text += JSON.stringify(ev);
+	return text;
+}
+
+test("gate startup: tool-presentation loaded first owns bash/write/edit, so the gate stays unavailable", { timeout: 30000 }, async () => {
+	// Pi keeps the FIRST registration of a tool name. With tool-presentation
+	// ahead of us the shadows are discarded; an approval toolUse would run the
+	// real builtin locally. Every turn must refuse instead.
+	const session = await startSession(gateOn, {}, { foreignTools: ["bash", "write", "edit"] });
+	try {
+		const text = await turnError(session);
+		assert.match(text, /approval gate is required but not active/);
+		assert.match(text, /another extension owns the pi bash\/write\/edit tool/);
+	} finally {
+		await session.shutdown();
+	}
+});
+
+test("gate startup: one foreign tool is enough to keep the gate unavailable", { timeout: 30000 }, async () => {
+	const session = await startSession(gateOn, {}, { foreignTools: ["edit"] });
+	try {
+		assert.match(await turnError(session), /owns the pi edit tool/);
+	} finally {
+		await session.shutdown();
+	}
+});
+
+test("gate startup: our shadows loaded first own the names, so the gate activates", { timeout: 30000 }, async () => {
+	const session = await startSession(gateOn, {}, { foreignTools: [] });
+	try {
+		assert.doesNotMatch(await turnError(session), /approval gate is required but not active/);
+	} finally {
+		await session.shutdown();
+	}
+});
