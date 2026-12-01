@@ -1262,6 +1262,13 @@ describe("acp/driver silent tool failure (issue #18 F4)", () => {
 		assert.match(outcome.response, /boom: exit 1/);
 	});
 
+	test("N13: a bridge tool that fails in an update without MCP metadata is still a bridge failure", async () => {
+		const run = await tracked("bridge-tool-fail-update-no-meta", { prompt: "run it" });
+		const outcome = await run.handle.outcome;
+		assert.equal(outcome.status, "OK");
+		assert.equal(outcome.response, "", "no synthesized native-failure note");
+	});
+
 	test("a failed bridge MCP tool does not trigger the synthesized note", async () => {
 		const run = await tracked("bridge-tool-fail-silent", { prompt: "run it" });
 		const outcome = await run.handle.outcome;

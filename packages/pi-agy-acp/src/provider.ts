@@ -38,7 +38,9 @@ import { looksBackgroundNativeCall } from "./background-watch.js";
 import { SubagentRoster } from "./subagent-roster.js";
 import { clampOverflowUsage, toPiUsage } from "./usage-map.js";
 import { ACP_MUTATING_TOOLS } from "./native-fileops.js";
+import { isAgyReplayId } from "./replay/map.js";
 import type { AgyReplay } from "./replay/register.js";
+import { HOLD_TIMEOUT, PeekableHandle } from "./replay/peek.js";
 import { ReplayTurn, type ReplaySink } from "./replay/turn.js";
 import { toAgyEffort, type AgyModelEntry } from "./models.js";
 import { AcpHistorySync, OutboundFrameBudgetError } from "./acp/history-sync.js";
@@ -1217,9 +1219,13 @@ export class ToolRoundTrips {
 	 *  handle, and the agy turn ending does NOT make the still-running pi tool
 	 *  a failure. They settle through resolve(), their own 30m timer, or an
 	 *  abort signal on the pi tool call. */
-	failAll(reason: string): void {
+	failAll(reason: string, opts: { keepReplay?: boolean } = {}): void {
 		for (const id of [...this.#pending.keys()]) {
 			const entry = this.#pending.get(id);
+			// A replay park ends a pi message while agy keeps working, and the
+			// turn may settle before Pi calls back. The id stays until the
+			// continuation consumes it, a fresh pass drops it, or shutdown.
+			if (opts.keepReplay && entry?.kind === "rt" && isAgyReplayId(id)) continue;
 			if (entry?.kind === "approval") {
 				this.#failApproval(id, reason, "shutdown");
 				continue;
@@ -1307,6 +1313,11 @@ export class ToolRoundTrips {
 			handle.pushExternal({ type: "bridge_call", callId, name, args: stripMarkerFields(args) });
 		});
 	};
+
+	/** Forget parked replay ids (a fresh pass starts, so none can continue). */
+	dropReplay(): void {
+		for (const [id, entry] of [...this.#pending]) if (entry.kind === "rt" && isAgyReplayId(id)) this.#pending.delete(id);
+	}
 
 	/** Track a native re-exec or wrapper round-trip: pi executes the tool in
 	 *  its own loop; the arriving toolResult only confirms continuation. */
@@ -1946,7 +1957,15 @@ const acpToolsDirect = config.bridgeTools === "all" && acpBashActive;
 	// settle (and the park persist) sit outside the fresh-pass block, so the
 	// binding is function-level (the round-1 settle scope trap).
 	let syncTurn: AcpHistorySync | undefined;
-	const active = isContinuation ? deps.driver.reentry() : null;
+	// A replay park ended the last pi message while agy kept working. The turn
+	// may have settled before Pi came back (a slow hook), so the retained
+	// handle comes first: it still holds the buffered events and the outcome.
+	const retained = isContinuation ? deps.replay?.reclaim(results.map((r) => r.toolCallId)) : undefined;
+	if (!isContinuation && !ephemeral) {
+		deps.replay?.release();
+		deps.roundTrips.dropReplay();
+	}
+	const active = isContinuation ? (retained?.inner ?? deps.driver.reentry()) : null;
 	if (active) {
 		handle = active;
 	} else {
@@ -2335,6 +2354,7 @@ const digestDropped = false;
 			? new ReplayTurn(
 					{
 						store: deps.replay.store,
+						book: deps.replay.book,
 						track: (id, name) => deps.roundTrips!.track(id, name),
 						availability: () => deps.replay!.availability(),
 					},
@@ -2352,15 +2372,28 @@ const digestDropped = false;
 		log: deps.log,
 	};
 
-	const drainTurn = async (h: TurnHandle): Promise<"parked" | undefined> => {
+	const drainTurn = async (h: TurnHandle, peek?: PeekableHandle): Promise<"parked" | undefined> => {
+		const reader = peek ?? new PeekableHandle(h);
 		for (;;) {
-			const activity = await h.next();
+			// Finished replay cards must not wait forever for a slower one: after
+			// the hold bound the message ends and the slow card shows "still
+			// running". The pending read travels with the retained handle.
+			const hold = replay?.holdRemainingMs();
+			const activity = hold === undefined ? await reader.next() : await reader.nextWithin(hold);
+			if (activity === HOLD_TIMEOUT) {
+				replay!.releaseHeld(replaySink(stream, blocks));
+				deps.replay?.retain(replay!.parkedIds, reader);
+				return "parked";
+			}
 			if (!activity) break;
 			if (activity.type !== "text" && activity.type !== "usage") sawToolOrThought = true;
-			if (consumeActivity(stream, blocks, activity, diffCtx, cwd, feats) === "parked") return "parked";
+			if (consumeActivity(stream, blocks, activity, diffCtx, cwd, feats) === "parked") {
+				if (replay && replay.parkedIds.length > 0) deps.replay?.retain(replay.parkedIds, reader);
+				return "parked";
+			}
 		}
 	};
-	if ((await drainTurn(handle)) === "parked") {
+	if ((await drainTurn(handle, retained)) === "parked") {
 		// A park proves agy got the prompt and is working in this conversation.
 		// Persist a first-turn binding now: otherwise a first-ever turn that
 		// parks and then dies (failed continuation, process restart) leaves no
@@ -2398,6 +2431,7 @@ const digestDropped = false;
 	// The agy turn is over: replay cards that never got an end frame still
 	// need a result for Pi to execute, and Pi must not call back (terminate).
 	replay?.flush(true);
+	deps.replay?.release();
 	let outcome = await handle.outcome;
 	// Issue #16: agy streams the account quota notice as agent text and ends
 	// the turn OK; settle it as a retryable error so provider failover fires.
@@ -2465,6 +2499,9 @@ signal: options?.signal,
 					const cursor = steerCursors.get(key);
 					if (cursor && steered.length > 0) cursor.deliveredThrough = steered[steered.length - 1].index + 1;
 					if ((await drainTurn(lateHandle)) === "parked") return;
+					// Cards this redelivery turn left open must not reach Pi unresolved.
+					replay?.flush(true);
+					deps.replay?.release();
 					outcome = await lateHandle.outcome;
 				} catch (err) {
 					// Release the claims so the next pass can retry the delivery.

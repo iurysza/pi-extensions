@@ -10,7 +10,9 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { AGY_REPLAY_TOOL_NAME, isAgyReplayId, type ReplayBuiltinName } from "./map.js";
+import { TurnRetention, type PeekableHandle } from "./peek.js";
 import { NO_REPLAY, ReplayStore, type ReplayAvailability } from "./store.js";
+import { ReplayBook } from "./turn.js";
 
 // Same wire protocol as the Cursor replay producer; pi-ext brokers both.
 const PROTOCOL_VERSION = 1 as const;
@@ -26,7 +28,17 @@ const AGY_PROVIDER = "agy";
 
 export interface AgyReplay {
 	store: ReplayStore;
+	/** Per-turn state shared by the pi messages of one agy turn. */
+	book: ReplayBook;
 	availability(): ReplayAvailability;
+	/** A replay park ended a pi message while agy keeps working. Keep the
+	 *  turn's handle so the continuation can still read what agy sends, even
+	 *  when the turn settles before Pi calls back. */
+	retain(ids: readonly string[], peek: PeekableHandle): void;
+	/** The continuation: the retained handle when one of `ids` was parked. */
+	reclaim(ids: readonly string[]): PeekableHandle | undefined;
+	/** The agy turn is over (or a fresh one starts): drop turn state. */
+	release(): void;
 }
 
 interface ConsumeRequest {
@@ -47,7 +59,9 @@ function parseConsume(data: unknown): ConsumeRequest | undefined {
 
 export function registerAgyReplay(pi: ExtensionAPI): AgyReplay {
 	const store = new ReplayStore();
+	const book = new ReplayBook();
 	const hostNames = new Set<string>();
+	const retention = new TurnRetention();
 
 	const active = (): ReadonlySet<string> | undefined => {
 		try {
@@ -57,14 +71,29 @@ export function registerAgyReplay(pi: ExtensionAPI): AgyReplay {
 		}
 	};
 
-	pi.events.on(REPLAY_HOST_READY, (data) => {
+	// Event bus listeners are process-wide: drop them with the session, and
+	// take them up again if the same instance starts another session.
+	let disposers: Array<() => void> = [];
+	const subscribe = (): void => {
+		if (disposers.length > 0) return;
+		disposers = [
+			pi.events.on(REPLAY_HOST_READY, onHostReady),
+			pi.events.on(REPLAY_CONSUME, onConsume),
+		];
+	};
+	const unsubscribe = (): void => {
+		for (const dispose of disposers) dispose();
+		disposers = [];
+	};
+
+	const onHostReady = (data: unknown): void => {
 		const ready = data as { protocolVersion?: unknown; toolNames?: unknown } | null;
 		if (!ready || ready.protocolVersion !== PROTOCOL_VERSION || !Array.isArray(ready.toolNames)) return;
 		hostNames.clear();
 		for (const n of ready.toolNames) if (typeof n === "string" && isBuiltin(n)) hostNames.add(n);
-	});
+	};
 
-	pi.events.on(REPLAY_CONSUME, (data) => {
+	const onConsume = (data: unknown): void => {
 		const req = parseConsume(data);
 		if (!req || !isAgyReplayId(req.toolCallId) || !isBuiltin(req.toolName)) return;
 		const item = store.consume(req.toolCallId);
@@ -79,7 +108,8 @@ export function registerAgyReplay(pi: ExtensionAPI): AgyReplay {
 				? { content: [{ type: "text", text: `Recorded agy replay expected ${req.toolName} but contained ${item.toolName}.` }] }
 				: { content: item.result.content, details: item.result.details, terminate: item.result.terminate },
 		});
-	});
+	};
+	subscribe();
 
 	// Neutral card for everything Pi has no built-in for (web search, todos,
 	// MCP calls, unknown tools). Replay only: it serves a recorded result and
@@ -121,6 +151,7 @@ export function registerAgyReplay(pi: ExtensionAPI): AgyReplay {
 	};
 
 	pi.on("session_start", (_event, ctx) => {
+		subscribe();
 		pi.events.emit(REPLAY_PRODUCER_REGISTER, { protocolVersion: PROTOCOL_VERSION, producer: "@iurysza/pi-agy-acp" });
 		syncActive(ctx.model);
 	});
@@ -129,10 +160,22 @@ export function registerAgyReplay(pi: ExtensionAPI): AgyReplay {
 		syncActive(ctx.model);
 		return undefined;
 	});
-	pi.on("session_shutdown", () => hostNames.clear());
+	pi.on("session_shutdown", () => {
+		unsubscribe();
+		hostNames.clear();
+		retention.clear();
+		book.clear();
+	});
 
 	return {
 		store,
+		book,
+		retain: (ids, peek) => retention.retain(ids, peek),
+		reclaim: (ids) => retention.reclaim(ids),
+		release() {
+			retention.clear();
+			book.clear();
+		},
 		availability(): ReplayAvailability {
 			const now = active();
 			if (!now) return NO_REPLAY;

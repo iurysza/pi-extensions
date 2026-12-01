@@ -291,12 +291,22 @@ function neutralResult(plan: ReplayPlan, start: NativeStart, end: NativeEnd, ter
 	});
 }
 
-/** Result for a card whose native call never reported an end (turn ended,
- *  or a bridge park flushed it first). Never an error: nothing failed. */
-export function unfinishedResult(plan: ReplayPlan, terminate: boolean): ReplayResult {
-	const text = "(agy did not report a result for this tool call)";
+/** Result for a card that has no end frame yet. Never an error: nothing
+ *  failed. `background` is a call that is still running when Pi needs the
+ *  message to end (a bridge park, or a held card): the real result follows in
+ *  a later card. Otherwise agy ended its turn without ever reporting one. */
+export function unfinishedResult(plan: ReplayPlan, terminate: boolean, background = false): ReplayResult {
+	const text = background
+		? "(still running in the background; its result follows in a later card)"
+		: "(agy did not report a result for this tool call)";
 	if (plan.toolName === "agy") {
-		return textResult(text, false, terminate, { variant: "activity", sourceToolName: "unfinished", title: String(plan.args.activityTitle ?? "activity"), summary: "no result reported", expandedText: text });
+		return textResult(text, false, terminate, {
+			variant: "activity",
+			sourceToolName: background ? "running" : "unfinished",
+			title: String(plan.args.activityTitle ?? "activity"),
+			summary: background ? "still running" : "no result reported",
+			expandedText: text,
+		});
 	}
 	return textResult(text, false, terminate);
 }

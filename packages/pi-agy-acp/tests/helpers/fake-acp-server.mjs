@@ -353,6 +353,43 @@ async function handle(msg) {
         streaming = false;
         return;
       }
+      if (scenario === "bridge-tool-fail-update-no-meta") {
+        // The start frame names the MCP server; the failing update does not
+        // (real agy often omits it there).
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId,
+            update: {
+              toolCallId: "fake-session-0001:12",
+              title: "Run antigravity_tools?",
+              kind: "other",
+              status: "in_progress",
+              rawInput: {},
+              _meta: { mcp: { server: "pi-bridge" } },
+              sessionUpdate: "tool_call",
+            },
+          },
+        });
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId,
+            update: {
+              toolCallId: "fake-session-0001:12",
+              status: "failed",
+              rawOutput: "bridge tool refused",
+              sessionUpdate: "tool_call_update",
+            },
+          },
+        });
+        result(id, { stopReason: "stop" });
+        pendingPromptId = null;
+        streaming = false;
+        return;
+      }
       if (scenario === "bridge-tool-fail-silent") {
         // A pi-bridge MCP tool fails; not a native failure, so the
         // silent-failure note must not fire.
