@@ -22,5 +22,12 @@ Cache Hit Predictor package from
 [IgorWarzocha/howaboua-pi-stuff](https://github.com/IgorWarzocha/howaboua-pi-stuff),
 imported with its public package history and MIT license intact.
 
+`packages/pi-agy-acp` is an attributed fork of
+[`@estebanforge/pi-antigravity-bridge`](https://github.com/EstebanForge/pi-extensions)
+v1.17.2 (MIT, Copyright (c) 2026 EstebanForge), scoped down to the `agy acp`
+engine. It vendors small parts of `@estebanforge/pi-tui-dialogs` and
+`@estebanforge/pi-ask-shared` from the same repository. Its own `LICENSE` and
+`NOTICE` keep the original copyright and must remain with every distribution.
+
 The root workspace is private and is not a distributable package. Each
 publishable child package carries its own license and package metadata.

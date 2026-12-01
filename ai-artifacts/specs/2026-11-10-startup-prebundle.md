@@ -4,13 +4,14 @@ Some extension entries load from a prebuilt bundle, so Pi starts faster. The bun
 
 ## What is bundled
 
-Ten entries today. The list is `ENTRIES` in `scripts/build-bundles.mjs`.
+Eleven entries today. The list is `ENTRIES` in `scripts/build-bundles.mjs`.
 
 | Package | Entries |
 | --- | --- |
 | `pi-cursor-sdk` | `pi-cursor-sdk` |
 | `pi-cursor-cloud` | `pi-cursor-cloud` |
 | `pi-token-tank` | `pi-token-tank` |
+| `pi-agy-acp` | `pi-agy-acp` |
 | `pi-ext` | `tool-presentation`, `leader-key`, `pi-telescope`, `compaction-model`, `session-snap`, `permissions`, `handoff` |
 
 ## How an entry loads
@@ -29,7 +30,7 @@ The loader calls `loadPrebundled` from `prebundle.ts`:
 
 "Every other case" means: no bundle, no manifest, an edited or deleted source file, a bundle that fails to import, or `PI_PREBUNDLE=0`.
 
-`prebundle.ts` has one copy per package (`packages/pi-ext/extensions/shared/`, and `src/` in `pi-cursor-sdk`, `pi-cursor-cloud` and `pi-token-tank`), because the packages publish separately. A test keeps the copies identical.
+`prebundle.ts` has one copy per package (`packages/pi-ext/extensions/shared/`, and `src/` in `pi-cursor-sdk`, `pi-cursor-cloud`, `pi-token-tank` and `pi-agy-acp`), because the packages publish separately. A test keeps the copies identical.
 
 ## Building
 
