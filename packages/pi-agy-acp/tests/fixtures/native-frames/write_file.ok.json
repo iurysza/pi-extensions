@@ -1,0 +1,56 @@
+{
+  "agy": "1.5.21",
+  "description": "Native write_file: completed with a diff block that has no oldText",
+  "frames": [
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "call_17265188097578246709",
+      "name": "write_file",
+      "args": {
+        "Content": "hi there",
+        "Path": "/work/hello.txt"
+      },
+      "status": "in_progress",
+      "kind": "edit",
+      "title": "File hello.txt",
+      "locations": [
+        {
+          "path": "/work/hello.txt"
+        }
+      ],
+      "rawInput": {
+        "Content": "hi there",
+        "Path": "/work/hello.txt"
+      }
+    },
+    {
+      "sessionUpdate": "tool_call_update",
+      "toolCallId": "call_17265188097578246709",
+      "name": "write_file",
+      "args": {
+        "Content": "hi there",
+        "Path": "/work/hello.txt"
+      },
+      "status": "completed",
+      "kind": "edit",
+      "title": "File hello.txt",
+      "locations": [
+        {
+          "path": "/work/hello.txt"
+        }
+      ],
+      "rawInput": {
+        "Content": "hi there",
+        "Path": "/work/hello.txt"
+      },
+      "rawOutput": {},
+      "content": [
+        {
+          "type": "diff",
+          "path": "/work/hello.txt",
+          "newText": "hi there"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,145 @@
+// Pi-side wiring for the native tool replay: the neutral `agy` card tool, the
+// consume protocol the pi-ext tidy host speaks for built-in cards, and the
+// guards that keep a replay id from ever reaching a real executor.
+//
+// Built-in cards (`read`, `bash`, `edit`, `write`) belong to the pi-ext tidy
+// host. It announces which names it owns, then asks us for the recorded result
+// of each `agy-replay-*` id before it would run the real tool. Without that
+// host, replay falls back to the neutral `agy` card only.
+
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import { AGY_REPLAY_TOOL_NAME, isAgyReplayId, type ReplayBuiltinName } from "./map.js";
+import { NO_REPLAY, ReplayStore, type ReplayAvailability } from "./store.js";
+
+// Same wire protocol as the Cursor replay producer; pi-ext brokers both.
+const PROTOCOL_VERSION = 1 as const;
+export const REPLAY_HOST_READY = "@iurysza/pi-ext/cursor-replay/ready/v1";
+export const REPLAY_PRODUCER_REGISTER = "@iurysza/pi-ext/cursor-replay/register/v1";
+export const REPLAY_CONSUME = "@iurysza/pi-ext/cursor-replay/consume/v1";
+
+const BUILTINS: readonly ReplayBuiltinName[] = ["read", "bash", "edit", "write"];
+const isBuiltin = (name: string): name is ReplayBuiltinName => (BUILTINS as readonly string[]).includes(name);
+
+/** Pi providers agy models register under (see registerProvider("agy")). */
+const AGY_PROVIDER = "agy";
+
+export interface AgyReplay {
+	store: ReplayStore;
+	availability(): ReplayAvailability;
+}
+
+interface ConsumeRequest {
+	protocolVersion: number;
+	toolCallId: string;
+	toolName: string;
+	accept(delivery: unknown): void;
+}
+
+function parseConsume(data: unknown): ConsumeRequest | undefined {
+	if (!data || typeof data !== "object") return undefined;
+	const r = data as Partial<ConsumeRequest>;
+	if (r.protocolVersion !== PROTOCOL_VERSION || typeof r.toolCallId !== "string" || typeof r.toolName !== "string" || typeof r.accept !== "function") {
+		return undefined;
+	}
+	return r as ConsumeRequest;
+}
+
+export function registerAgyReplay(pi: ExtensionAPI): AgyReplay {
+	const store = new ReplayStore();
+	const hostNames = new Set<string>();
+
+	const active = (): ReadonlySet<string> | undefined => {
+		try {
+			return new Set(pi.getActiveTools());
+		} catch {
+			return undefined; // stale handle after /reload: replay is off, not broken
+		}
+	};
+
+	pi.events.on(REPLAY_HOST_READY, (data) => {
+		const ready = data as { protocolVersion?: unknown; toolNames?: unknown } | null;
+		if (!ready || ready.protocolVersion !== PROTOCOL_VERSION || !Array.isArray(ready.toolNames)) return;
+		hostNames.clear();
+		for (const n of ready.toolNames) if (typeof n === "string" && isBuiltin(n)) hostNames.add(n);
+	});
+
+	pi.events.on(REPLAY_CONSUME, (data) => {
+		const req = parseConsume(data);
+		if (!req || !isAgyReplayId(req.toolCallId) || !isBuiltin(req.toolName)) return;
+		const item = store.consume(req.toolCallId);
+		if (!item) return;
+		const mismatch = item.toolName !== req.toolName;
+		req.accept({
+			protocolVersion: PROTOCOL_VERSION,
+			toolCallId: req.toolCallId,
+			toolName: req.toolName,
+			isError: mismatch || item.result.isError,
+			result: mismatch
+				? { content: [{ type: "text", text: `Recorded agy replay expected ${req.toolName} but contained ${item.toolName}.` }] }
+				: { content: item.result.content, details: item.result.details, terminate: item.result.terminate },
+		});
+	});
+
+	// Neutral card for everything Pi has no built-in for (web search, todos,
+	// MCP calls, unknown tools). Replay only: it serves a recorded result and
+	// never executes work.
+	pi.registerTool({
+		name: AGY_REPLAY_TOOL_NAME,
+		label: "agy activity",
+		description: "Display recorded agy native tool activity. Replay only: it returns a recorded result and never executes work.",
+		parameters: Type.Object({}, { additionalProperties: true }),
+		async execute(toolCallId: string) {
+			const item = store.consume(toolCallId);
+			if (!item) throw new Error("No recorded agy activity result was available. This replay-only tool does not execute work.");
+			if (item.result.isError) throw new Error(item.result.content.map((c) => c.text).join("\n") || "agy tool failed");
+			return { content: item.result.content, details: item.result.details, terminate: item.result.terminate };
+		},
+	});
+
+	// Safety net: a replay id may only reach a built-in when the tidy host
+	// serves its recorded result. Otherwise Pi would run the REAL tool (a
+	// second edit, a second shell command).
+	pi.on("tool_call", (event) => {
+		if (!isAgyReplayId(event.toolCallId) || event.toolName === AGY_REPLAY_TOOL_NAME) return undefined;
+		if (hostNames.has(event.toolName) && store.has(event.toolCallId)) return undefined;
+		return { block: true, reason: `agy replay call ${event.toolName} has no recorded result; the real tool was not run.` };
+	});
+
+	// The `agy` tool must exist in the active set only while an agy model is
+	// selected: Pi would otherwise offer it to every other model.
+	const syncActive = (model: { provider?: string } | undefined): void => {
+		const now = active();
+		if (!now) return;
+		const want = model?.provider === AGY_PROVIDER;
+		try {
+			if (want && !now.has(AGY_REPLAY_TOOL_NAME)) pi.setActiveTools([...now, AGY_REPLAY_TOOL_NAME]);
+			else if (!want && now.has(AGY_REPLAY_TOOL_NAME)) pi.setActiveTools([...now].filter((n) => n !== AGY_REPLAY_TOOL_NAME));
+		} catch {
+			/* stale handle: next lifecycle event retries */
+		}
+	};
+
+	pi.on("session_start", (_event, ctx) => {
+		pi.events.emit(REPLAY_PRODUCER_REGISTER, { protocolVersion: PROTOCOL_VERSION, producer: "@iurysza/pi-agy-acp" });
+		syncActive(ctx.model);
+	});
+	pi.on("model_select", (event) => syncActive(event.model));
+	pi.on("before_agent_start", (_event, ctx) => {
+		syncActive(ctx.model);
+		return undefined;
+	});
+	pi.on("session_shutdown", () => hostNames.clear());
+
+	return {
+		store,
+		availability(): ReplayAvailability {
+			const now = active();
+			if (!now) return NO_REPLAY;
+			return {
+				neutral: now.has(AGY_REPLAY_TOOL_NAME),
+				builtins: new Set(BUILTINS.filter((n) => hostNames.has(n) && now.has(n))),
+			};
+		},
+	};
+}

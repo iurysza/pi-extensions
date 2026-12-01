@@ -1,0 +1,54 @@
+{
+  "agy": "1.5.21",
+  "description": "Native read_file on a missing file: status failed, rawOutput string",
+  "frames": [
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "call_8509757991570509641",
+      "name": "read_file",
+      "args": {
+        "Path": "/work/missing-file.txt"
+      },
+      "status": "in_progress",
+      "kind": "read",
+      "title": "File missing-file.txt",
+      "locations": [
+        {
+          "path": "/work/missing-file.txt"
+        }
+      ],
+      "rawInput": {
+        "Path": "/work/missing-file.txt"
+      }
+    },
+    {
+      "sessionUpdate": "tool_call_update",
+      "toolCallId": "call_8509757991570509641",
+      "name": "read_file",
+      "args": {
+        "Path": "/work/missing-file.txt"
+      },
+      "status": "failed",
+      "kind": "read",
+      "title": "File missing-file.txt",
+      "locations": [
+        {
+          "path": "/work/missing-file.txt"
+        }
+      ],
+      "rawInput": {
+        "Path": "/work/missing-file.txt"
+      },
+      "rawOutput": "file does not exist",
+      "content": [
+        {
+          "type": "content",
+          "content": {
+            "type": "text",
+            "text": "file does not exist"
+          }
+        }
+      ]
+    }
+  ]
+}

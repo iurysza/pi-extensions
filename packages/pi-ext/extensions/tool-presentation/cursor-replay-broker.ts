@@ -7,7 +7,10 @@ export const CURSOR_REPLAY_CONSUME = "@iurysza/pi-ext/cursor-replay/consume/v1";
 export const CURSOR_REPLAY_TOOL_NAMES = ["read", "bash", "edit", "write", "grep", "find", "ls"] as const;
 
 const REPLAY_TOOL_NAMES = new Set<string>(CURSOR_REPLAY_TOOL_NAMES);
-const REPLAY_ID_PREFIX = "cursor-replay-";
+// One consume protocol, one producer per id prefix: pi-cursor-sdk owns
+// `cursor-replay-*`, pi-agy-acp owns `agy-replay-*`. A producer ignores ids that
+// are not its own, so the host asks them all and exactly one answers.
+const REPLAY_ID_PREFIXES = ["cursor-replay-", "agy-replay-"] as const;
 
 export interface CursorReplayResult {
   content: Array<Record<string, unknown>>;
@@ -50,7 +53,7 @@ function replayErrorMessage(delivery: CursorReplayDelivery): string {
 }
 
 export function isCursorReplayCall(toolCallId: string): boolean {
-  return toolCallId.startsWith(REPLAY_ID_PREFIX);
+  return REPLAY_ID_PREFIXES.some((prefix) => toolCallId.startsWith(prefix));
 }
 
 export function createCursorReplayBroker(events: ExtensionAPI["events"]) {

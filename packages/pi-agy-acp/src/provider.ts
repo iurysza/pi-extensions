@@ -38,6 +38,8 @@ import { looksBackgroundNativeCall } from "./background-watch.js";
 import { SubagentRoster } from "./subagent-roster.js";
 import { clampOverflowUsage, toPiUsage } from "./usage-map.js";
 import { ACP_MUTATING_TOOLS } from "./native-fileops.js";
+import type { AgyReplay } from "./replay/register.js";
+import { ReplayTurn, type ReplaySink } from "./replay/turn.js";
 import { toAgyEffort, type AgyModelEntry } from "./models.js";
 import { AcpHistorySync, OutboundFrameBudgetError } from "./acp/history-sync.js";
 import { SessionStore } from "./sessions.js";
@@ -647,6 +649,8 @@ export interface StreamSimpleDeps {
 	 *  round-trips. Required with roundTrips. */
 	driver?: TurnDriver;
 	roundTrips?: ToolRoundTrips;
+	/** Native tool replay (real Pi cards for agy's own tool calls). */
+	replay?: AgyReplay;
 	/** Output-only ACP tool events; persisted as TUI entries, never sent to
 	 *  Antigravity or dispatched through Pi's executable tools. */
 	onNativeEvent?: (event: NativeDisplayEvent) => void;
@@ -1502,6 +1506,7 @@ export function buildLateResultPrompt(late: LateToolResult[], userPrompt?: strin
 export interface DriverDeps {
 	driver: TurnDriver;
 	roundTrips: ToolRoundTrips;
+	replay?: AgyReplay;
 	onNativeEvent?: (event: NativeDisplayEvent) => void;
 	/** agy backgrounded native work this turn (WaitMsBeforeAsync arg seen).
 	 *  Fired once at the settled OK end of the turn so the extension can arm
@@ -1528,6 +1533,10 @@ export interface DriverDeps {
 export interface ActivityFeatures {
 	roundTrips?: ToolRoundTrips;
 onNativeEvent?: (event: NativeDisplayEvent) => void;
+	/** Native tool replay for this pi message: real Pi cards for agy's own
+	 *  tool calls. Absent (ephemeral turns, replay off) falls back to
+	 *  onNativeEvent entries. */
+	replay?: ReplayTurn;
 	/** Set by runTurnDriver: latches the background arg shape for the arm
 	 *  decision at turn end. */
 	onBackgroundArg?: (args: Record<string, unknown>) => void;
@@ -1542,9 +1551,9 @@ function nextRtId(kind: "nat" | "wrap"): string {
 	return `${kind}-${++RT_SEQ}`;
 }
 
-/** Emit a complete toolCall block and end the pi call with toolUse.
+/** Append a complete toolCall block without ending the pi message.
  *  pi 0.86 restricts ToolCall.arguments to JSON-compatible values. */
-function emitToolUse(
+function openToolCall(
 	stream: AssistantMessageEventStream,
 	blocks: BlockState,
 	id: string,
@@ -1552,6 +1561,7 @@ function emitToolUse(
 	args: Record<string, JsonValue>,
 ): void {
 	const partial = blocks.partial;
+	ensureStarted(stream, blocks);
 	closeThinking(stream, blocks);
 	closeText(stream, blocks);
 	const toolCall = { type: "toolCall" as const, id, name, arguments: args };
@@ -1559,9 +1569,27 @@ function emitToolUse(
 	const contentIndex = partial.content.length - 1;
 	stream.push({ type: "toolcall_start", contentIndex, partial });
 	stream.push({ type: "toolcall_end", contentIndex, toolCall, partial });
-	partial.stopReason = "toolUse";
-	stream.push({ type: "done", reason: "toolUse", message: partial });
+}
+
+/** End the pi call with toolUse. */
+function endToolUse(stream: AssistantMessageEventStream, blocks: BlockState): void {
+	closeThinking(stream, blocks);
+	closeText(stream, blocks);
+	blocks.partial.stopReason = "toolUse";
+	stream.push({ type: "done", reason: "toolUse", message: blocks.partial });
 	stream.end();
+}
+
+/** Emit a complete toolCall block and end the pi call with toolUse. */
+function emitToolUse(
+	stream: AssistantMessageEventStream,
+	blocks: BlockState,
+	id: string,
+	name: string,
+	args: Record<string, JsonValue>,
+): void {
+	openToolCall(stream, blocks, id, name, args);
+	endToolUse(stream, blocks);
 }
 
 /** ACP tool names that carry a file-path arg and land the file on disk.
@@ -1572,6 +1600,43 @@ const ACP_EDIT_TOOLS = ACP_MUTATING_TOOLS;
 /** agy ACP tools that read a file's content; the only native calls whose
  *  path belongs in the compaction read list (#32). */
 const ACP_READ_TOOLS = new Set(["read_file", "view_file"]);
+
+// These helpers sit at module level on purpose. They used to be declared inside
+// the tool_start case, which esbuild turns into `let` bindings that never run
+// before tool_done: the prebundled build crashed with a TDZ ReferenceError on
+// the first native tool completion.
+/** Bridge callId arg of an MCP tool call (bridge_poll_result requires it). */
+function callIdArg(args: Record<string, unknown>): string | undefined {
+	const v = args.callId;
+	return typeof v === "string" && v.length > 0 ? v : undefined;
+}
+
+/** File-path argument of an ACP tool call (observed: `file_path` on edits,
+ *  `AbsolutePath` on view_file). Returns undefined when no path-like arg
+ *  exists. */
+function acpFileArg(args: Record<string, unknown>): string | undefined {
+	for (const [k, v] of Object.entries(args)) {
+		if (typeof v === "string" && v.trim() && /file|path/i.test(k)) return v;
+	}
+	return undefined;
+}
+
+/** Search-target argument of an ACP search call (observed: grep_search's
+ *  `pattern`, search-family `query`). Returns undefined for other calls. */
+function acpQueryArg(args: Record<string, unknown>): string | undefined {
+	for (const [k, v] of Object.entries(args)) {
+		if (typeof v === "string" && v.trim() && /query|pattern/i.test(k)) return v;
+	}
+	return undefined;
+}
+
+/** Stream operations the replay bookkeeping needs on this message. */
+function replaySink(stream: AssistantMessageEventStream, blocks: BlockState): ReplaySink {
+	return {
+		openCall: (id, name, args) => openToolCall(stream, blocks, id, name, args as Record<string, JsonValue>),
+		park: () => endToolUse(stream, blocks),
+	};
+}
 
 export function consumeActivity(
 	stream: AssistantMessageEventStream,
@@ -1601,6 +1666,11 @@ export function consumeActivity(
 			toPiUsage(activity.usage, partial.usage);
 			return "continue";
 		case "tool_start":
+			// Native replay: a real Pi card appears now and completes on tool_done.
+			if (feats.replay?.start(replaySink(stream, blocks), activity)) {
+				if (looksBackgroundNativeCall(activity.args)) feats.onBackgroundArg?.(activity.args);
+				return "continue";
+			}
 			// Transient status while Antigravity executes; no Pi tool call or
 			// model-facing result is produced. Persist a card only on completion.
 			if (feats.onNativeEvent) {
@@ -1610,32 +1680,11 @@ export function consumeActivity(
 			}
 			if (looksBackgroundNativeCall(activity.args)) feats.onBackgroundArg?.(activity.args);
 			return "continue";
-/** Bridge callId arg of an MCP tool call (bridge_poll_result requires it). */
-function callIdArg(args: Record<string, unknown>): string | undefined {
-	const v = args.callId;
-	return typeof v === "string" && v.length > 0 ? v : undefined;
-}
-
-/** File-path argument of an ACP tool call (observed: `file_path` on edits,
- *  `AbsolutePath` on view_file). Returns undefined when no path-like arg
- *  exists. */
-function acpFileArg(args: Record<string, unknown>): string | undefined {
-	for (const [k, v] of Object.entries(args)) {
-		if (typeof v === "string" && v.trim() && /file|path/i.test(k)) return v;
-	}
-	return undefined;
-}
-
-/** Search-target argument of an ACP search call (observed: grep_search's
- *  `pattern`, search-family `query`). Returns undefined for other calls. */
-function acpQueryArg(args: Record<string, unknown>): string | undefined {
-	for (const [k, v] of Object.entries(args)) {
-		if (typeof v === "string" && v.trim() && /query|pattern/i.test(k)) return v;
-	}
-	return undefined;
-}
 
 		case "tool_done": {
+			if (feats.replay?.owns(activity)) {
+				return feats.replay.finish(replaySink(stream, blocks), { ...activity, failed: false });
+			}
 			// Gate C (ACP): the server already executed the tool; nothing parks.
 			// Edit display has TWO paths on ACP:
 			//   a) native diff in tool_call content[] (future builds / the
@@ -1682,6 +1731,9 @@ function acpQueryArg(args: Record<string, unknown>): string | undefined {
 			return "continue";
 		}
 		case "tool_error":
+			if (feats.replay?.owns(activity)) {
+				return feats.replay.finish(replaySink(stream, blocks), { ...activity, failed: true });
+			}
 			if (feats.onNativeEvent) {
 				try {
 					feats.onNativeEvent({ name: activity.name, mcpServer: activity.mcpServer, status: "failed", output: activity.message });
@@ -1691,6 +1743,9 @@ function acpQueryArg(args: Record<string, unknown>): string | undefined {
 			appendThinking(stream, blocks, `[agy tool: ${activity.name} failed: ${activity.message}]\n`);
 			return "continue";
 		case "bridge_call": {
+			// Replay cards still running in this message get placeholders: the
+			// bridge result continues the same turn, so no terminate hint.
+			feats.replay?.flush(false);
 			// Park the pi call: real tool name + args, toolUse stopReason. pi
 			// executes; the toolResult returns on the next stream call.
 			// Driver args are JSON-decoded off the agy wire, so the JsonValue
@@ -2273,9 +2328,23 @@ const digestDropped = false;
 	let nativeBackgroundSeen = false;
 	// Issue #16 guard: quota reclassification applies to text-only turns only.
 	let sawToolOrThought = false;
+	// Native tool replay needs a continuation to re-attach to, so ephemeral
+	// helper turns (summaries, cache warming) never use it.
+	const replay =
+		!ephemeral && deps.replay && deps.roundTrips
+			? new ReplayTurn(
+					{
+						store: deps.replay.store,
+						track: (id, name) => deps.roundTrips!.track(id, name),
+						availability: () => deps.replay!.availability(),
+					},
+					cwd,
+				)
+			: undefined;
 	const feats: ActivityFeatures = {
 		roundTrips: deps.roundTrips,
 		onNativeEvent: deps.onNativeEvent,
+		replay,
 		onBackgroundArg: () => {
 			nativeBackgroundSeen = true;
 		},
@@ -2326,6 +2395,9 @@ const digestDropped = false;
 		return;
 	}
 
+	// The agy turn is over: replay cards that never got an end frame still
+	// need a result for Pi to execute, and Pi must not call back (terminate).
+	replay?.flush(true);
 	let outcome = await handle.outcome;
 	// Issue #16: agy streams the account quota notice as agent text and ends
 	// the turn OK; settle it as a retryable error so provider failover fires.
@@ -2637,6 +2709,7 @@ const config = loadConfig();
 			void runTurnDriver(stream, model, context, options, entries, store, {
 				driver: selected,
 				roundTrips,
+				replay: deps.replay,
 				onNativeEvent: deps.onNativeEvent,
 				onNativeBackground: deps.onNativeBackground,
 				roster: deps.roster,

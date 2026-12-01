@@ -1,0 +1,344 @@
+// Native tool replay through the provider: ordering with text, the toolUse
+// round trip, continuation, de-duplication of bridged calls, flush rules and
+// the fallback when Pi cannot render a replay card. A scripted fake driver
+// stands in for `agy acp`; the activities come from the captured frames.
+
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterAll, describe, expect, test } from "vitest";
+import {
+	normalizeContext,
+	type Api,
+	type AssistantMessage,
+	type AssistantMessageEvent,
+	type Message,
+	type Model,
+	type SimpleStreamOptions,
+	type TranscriptContext,
+} from "@earendil-works/pi-ai";
+import { ToolRoundTrips, createStreamSimple, type NativeDisplayEvent } from "../src/provider.js";
+import { SessionStore } from "../src/sessions.js";
+import type { DriverActivity, DriverTurnRequest, TurnDriver, TurnHandle } from "../src/driver-types.js";
+import { ReplayStore, type ReplayAvailability } from "../src/replay/store.js";
+import type { AgyReplay } from "../src/replay/register.js";
+import { loadPair } from "./helpers/native-frames.js";
+
+const prevAgentDir = process.env.PI_CODING_AGENT_DIR;
+const fakeAgentRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agy-replay-home-"));
+process.env.PI_CODING_AGENT_DIR = path.join(fakeAgentRoot, ".pi", "agent");
+afterAll(() => {
+	if (prevAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+	else process.env.PI_CODING_AGENT_DIR = prevAgentDir;
+	fs.rmSync(fakeAgentRoot, { recursive: true, force: true });
+});
+
+const model: Model<Api> = {
+	id: "gemini-flash",
+	name: "Gemini 3.6 Flash (Medium)",
+	api: "agy-bridge" as Api,
+	provider: "agy",
+	baseUrl: "agy-bridge://agy",
+	reasoning: false,
+	input: ["text"],
+	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+	contextWindow: 1_000_000,
+	maxTokens: 65_536,
+};
+
+const ALL: ReplayAvailability = { neutral: true, builtins: new Set(["read", "bash", "edit", "write"]) };
+const NEUTRAL_ONLY: ReplayAvailability = { neutral: true, builtins: new Set() };
+const OFF: ReplayAvailability = { neutral: false, builtins: new Set() };
+
+/** A driver whose single live turn is a queue the test feeds. */
+function scriptedDriver() {
+	const queue: Array<DriverActivity | null> = [];
+	const waiters: Array<() => void> = [];
+	let settle!: (o: { status: "OK"; response: string; finished: true; aborted: false }) => void;
+	const outcome = new Promise<{ status: "OK"; response: string; finished: true; aborted: false }>((r) => (settle = r));
+	const handle: TurnHandle = {
+		id: "scripted",
+		outcome: outcome as TurnHandle["outcome"],
+		next: async () => {
+			for (;;) {
+				if (queue.length > 0) return queue.shift() ?? null;
+				await new Promise<void>((r) => waiters.push(r));
+			}
+		},
+		pushExternal: () => {},
+	};
+	let runs = 0;
+	let active = false;
+	const driver = {
+		get activeHandle() {
+			return active ? handle : null;
+		},
+		reentry: () => (active ? handle : null),
+		kickIdle: () => {},
+		snapshot: () => ({ conversationId: undefined }),
+		run: async (_req: DriverTurnRequest) => {
+			runs += 1;
+			active = true;
+			return handle;
+		},
+	} as unknown as TurnDriver;
+	return {
+		driver,
+		get runs() {
+			return runs;
+		},
+		push(...a: Array<DriverActivity | null>) {
+			queue.push(...a);
+			for (const w of waiters.splice(0)) w();
+		},
+		end(response = "") {
+			active = false;
+			settle({ status: "OK", response, finished: true, aborted: false });
+			queue.push(null);
+			for (const w of waiters.splice(0)) w();
+		},
+	};
+}
+
+function startOf(name: string): DriverActivity {
+	const { start } = loadPair(name);
+	return { type: "tool_start", name: start.name, args: start.args, mcpServer: start.mcpServer, toolCallId: start.toolCallId, frame: start.frame };
+}
+
+function doneOf(name: string): DriverActivity {
+	const { start, end } = loadPair(name);
+	if (end.failed) return { type: "tool_error", name: start.name, message: end.message ?? "failed", mcpServer: start.mcpServer, toolCallId: end.toolCallId, frame: end.frame };
+	return { type: "tool_done", name: start.name, args: start.args, output: end.output, diff: end.diff, mcpServer: start.mcpServer, toolCallId: end.toolCallId, frame: end.frame };
+}
+
+function userContext(prompt: string): TranscriptContext {
+	return normalizeContext({ systemPrompt: undefined, messages: [{ role: "user", content: prompt, timestamp: Date.now() }] });
+}
+
+function replayDeps(availability: ReplayAvailability): AgyReplay {
+	return { store: new ReplayStore(), availability: () => availability };
+}
+
+function setup(availability: ReplayAvailability, onNativeEvent?: (e: NativeDisplayEvent) => void) {
+	const script = scriptedDriver();
+	const rt = new ToolRoundTrips(script.driver);
+	const replay = replayDeps(availability);
+	const streamSimple = createStreamSimple({
+		entries: [{ full: "gemini-3.6-flash", id: "gemini-flash" }],
+		store: new SessionStore(path.join(fs.mkdtempSync(path.join(os.tmpdir(), "agy-replay-")), "sessions.json")),
+		driver: script.driver,
+		roundTrips: rt,
+		replay,
+		onNativeEvent,
+	});
+	const run = (context: TranscriptContext) => streamSimple(model, context, { cwd: "/work" } as unknown as SimpleStreamOptions);
+	return { script, rt, replay, run };
+}
+
+async function drain(stream: AsyncIterable<AssistantMessageEvent>): Promise<AssistantMessageEvent[]> {
+	const events: AssistantMessageEvent[] = [];
+	for await (const ev of stream) events.push(ev);
+	return events;
+}
+
+const types = (events: AssistantMessageEvent[]): string[] => events.map((e) => e.type);
+const final = (events: AssistantMessageEvent[]): AssistantMessage => {
+	const last = events[events.length - 1]!;
+	if (last.type === "done") return last.message;
+	if (last.type === "error") return last.error;
+	throw new Error(`unexpected last event ${last.type}`);
+};
+const toolCalls = (m: AssistantMessage) => m.content.filter((c) => c.type === "toolCall") as Array<{ type: "toolCall"; id: string; name: string; arguments: Record<string, unknown> }>;
+
+function continuation(first: AssistantMessage, prompt: string, ids: string[]): TranscriptContext {
+	const messages: Message[] = [
+		{ role: "user", content: prompt, timestamp: Date.now() },
+		first as unknown as Message,
+		...ids.map((id) => ({ role: "toolResult", toolCallId: id, toolName: "x", content: [{ type: "text", text: "shown" }], isError: false, timestamp: Date.now() }) as unknown as Message),
+	];
+	return normalizeContext({ systemPrompt: undefined, messages });
+}
+
+describe("native tool replay through the provider", () => {
+	test("text, then a read card that opens at start and parks on done, in order", async () => {
+		const { script, run } = setup(ALL);
+		const stream = run(userContext("read notes"));
+		script.push({ type: "text", delta: "Looking." }, startOf("read_file.ok"), doneOf("read_file.ok"));
+		const events = await drain(stream);
+		const t = types(events);
+		// Text closes before the tool block opens; the card exists before done.
+		expect(t.indexOf("text_end")).toBeLessThan(t.indexOf("toolcall_start"));
+		expect(t.indexOf("toolcall_end")).toBeLessThan(t.length - 1);
+		assert.equal(t[t.length - 1], "done");
+		const msg = final(events);
+		assert.equal(msg.stopReason, "toolUse");
+		const calls = toolCalls(msg);
+		assert.equal(calls.length, 1);
+		assert.equal(calls[0]!.name, "read");
+		assert.match(calls[0]!.id, /^agy-replay-/);
+		assert.deepEqual(calls[0]!.arguments, { path: "notes.txt" });
+		assert.equal(msg.content[0]?.type, "text");
+	});
+
+	test("the recorded result is served once, and the turn continues without a new prompt", async () => {
+		const { script, replay, run } = setup(ALL);
+		const first = final(await (async () => {
+			const s = run(userContext("read notes"));
+			script.push(startOf("read_file.ok"), doneOf("read_file.ok"));
+			return drain(s);
+		})());
+		const id = toolCalls(first)[0]!.id;
+		const item = replay.store.consume(id);
+		assert.equal(item?.toolName, "read");
+		assert.equal(item?.result.isError, false);
+		assert.equal(item?.result.terminate, false);
+		assert.equal(replay.store.consume(id), undefined);
+
+		// Pi executed the card; the next provider call re-attaches to the live turn.
+		const next = run(continuation(first, "read notes", [id]));
+		script.push({ type: "text", delta: "The first line is alpha." });
+		script.end("The first line is alpha.");
+		const events = await drain(next);
+		assert.equal(script.runs, 1, "no second driver.run: the live turn is re-used");
+		const msg = final(events);
+		assert.equal(msg.stopReason, "stop");
+		assert.equal((msg.content[0] as { text: string }).text, "The first line is alpha.");
+	});
+
+	test("two parallel calls park once, after the last one finishes", async () => {
+		const { script, run } = setup(ALL);
+		const stream = run(userContext("go"));
+		const read = loadPair("read_file.ok");
+		const shell = loadPair("run_command.ok");
+		script.push(startOf("read_file.ok"), startOf("run_command.ok"), doneOf("run_command.ok"));
+		// Not parked yet: the read is still running.
+		script.push({ type: "text", delta: "waiting" });
+		script.push(doneOf("read_file.ok"));
+		const events = await drain(stream);
+		const msg = final(events);
+		assert.equal(msg.stopReason, "toolUse");
+		assert.deepEqual(toolCalls(msg).map((c) => c.name), ["read", "bash"]);
+		// The text that arrived while the calls ran lands after the cards, in order.
+		assert.deepEqual(msg.content.map((c) => c.type), ["toolCall", "toolCall", "text"]);
+		assert.equal(read.start.toolCallId.length > 0 && shell.start.toolCallId.length > 0, true);
+	});
+
+	test("a bridged call is dropped from replay and keeps its real toolUse path", async () => {
+		const events: NativeDisplayEvent[] = [];
+		const { script, run } = setup(ALL, (e) => events.push(e));
+		const stream = run(userContext("echo"));
+		script.push(startOf("bridge.mcp_pi-bridge"), doneOf("bridge.mcp_pi-bridge"), startOf("read_file.ok"), doneOf("read_file.ok"));
+		const out = await drain(stream);
+		const msg = final(out);
+		// Only the native read became a replay card.
+		assert.deepEqual(toolCalls(msg).map((c) => c.name), ["read"]);
+		// The bridged frames still reach the legacy hook (which drops them): no double card.
+		assert.equal(events.filter((e) => e.mcpServer === "pi-bridge").length, 2);
+	});
+
+	test("a bridge park flushes unfinished cards with non-terminating placeholders", async () => {
+		const { script, replay, run } = setup(ALL);
+		const stream = run(userContext("mix"));
+		script.push(startOf("run_command.ok"), { type: "bridge_call", callId: "bridge-1", name: "read", args: { path: "a" } });
+		const msg = final(await drain(stream));
+		assert.equal(msg.stopReason, "toolUse");
+		const calls = toolCalls(msg);
+		assert.deepEqual(calls.map((c) => c.name), ["bash", "read"]);
+		const item = replay.store.consume(calls[0]!.id);
+		assert.equal(item?.result.terminate, false);
+		assert.match(item?.result.content[0]?.text ?? "", /did not report a result/);
+	});
+
+	test("a turn that ends with an unfinished card tells Pi not to call back", async () => {
+		const { script, replay, run } = setup(ALL);
+		const stream = run(userContext("end"));
+		script.push(startOf("run_command.ok"));
+		script.end("done");
+		const events = await drain(stream);
+		const msg = final(events);
+		assert.equal(msg.stopReason, "stop");
+		const calls = toolCalls(msg);
+		assert.equal(calls.length, 1);
+		assert.equal(replay.store.consume(calls[0]!.id)?.result.terminate, true);
+	});
+
+	test("duplicate tool_call frames open one card", async () => {
+		const { script, run } = setup(ALL);
+		const stream = run(userContext("dup"));
+		script.push(startOf("read_file.ok"), startOf("read_file.ok"), doneOf("read_file.ok"));
+		const msg = final(await drain(stream));
+		assert.equal(toolCalls(msg).length, 1);
+	});
+
+	test("failed and exit-code failures replay as failed cards", async () => {
+		const { script, replay, run } = setup(ALL);
+		const stream = run(userContext("fail"));
+		script.push(startOf("read_file.failed"), doneOf("read_file.failed"));
+		const msg = final(await drain(stream));
+		const item = replay.store.consume(toolCalls(msg)[0]!.id);
+		assert.equal(item?.result.isError, true);
+	});
+
+	test("without a built-in host every native call replays as the neutral agy card", async () => {
+		const { script, run } = setup(NEUTRAL_ONLY);
+		const stream = run(userContext("neutral"));
+		script.push(startOf("edit_file.ok"), doneOf("edit_file.ok"));
+		const msg = final(await drain(stream));
+		const calls = toolCalls(msg);
+		assert.deepEqual(calls.map((c) => c.name), ["agy"]);
+		assert.equal(calls[0]!.arguments.activityTitle, "edit_file");
+	});
+
+	test("when Pi cannot render replay cards the legacy status entries are used", async () => {
+		const events: NativeDisplayEvent[] = [];
+		const { script, run } = setup(OFF, (e) => events.push(e));
+		const stream = run(userContext("off"));
+		script.push(startOf("read_file.ok"), doneOf("read_file.ok"), { type: "text", delta: "ok" });
+		script.end("ok");
+		const out = await drain(stream);
+		const msg = final(out);
+		assert.equal(msg.stopReason, "stop");
+		assert.equal(toolCalls(msg).length, 0);
+		assert.deepEqual(events.map((e) => e.status), ["started", "completed"]);
+	});
+
+	test("ephemeral helper turns never replay", async () => {
+		const ctx = userContext("summarize");
+		// Ephemeral = cacheRetention none (pi summaries, cache warming).
+		const script2 = scriptedDriver();
+		const rt = new ToolRoundTrips(script2.driver);
+		const streamSimple = createStreamSimple({
+			entries: [{ full: "gemini-3.6-flash", id: "gemini-flash" }],
+			store: new SessionStore(path.join(fs.mkdtempSync(path.join(os.tmpdir(), "agy-replay-")), "sessions.json")),
+			driver: script2.driver,
+			roundTrips: rt,
+			replay: replayDeps(ALL),
+		});
+		const s = streamSimple(model, ctx, { cwd: "/work", cacheRetention: "none" } as unknown as SimpleStreamOptions);
+		script2.push(startOf("read_file.ok"), doneOf("read_file.ok"));
+		script2.end("summary");
+		const msg = final(await drain(s));
+		assert.equal(toolCalls(msg).length, 0);
+		assert.equal(msg.stopReason, "stop");
+	});
+
+	test("the card is on the stream while the tool is still running", async () => {
+		const { script, run } = setup(ALL);
+		const stream = run(userContext("slow"));
+		script.push(startOf("run_command.ok"));
+		const seen: string[] = [];
+		let doneSent = false;
+		for await (const ev of stream) {
+			seen.push(ev.type);
+			if (ev.type === "toolcall_end" && !doneSent) {
+				// Only now does the tool finish: the card was already visible.
+				doneSent = true;
+				assert.equal(seen.includes("done"), false);
+				script.push(doneOf("run_command.ok"));
+			}
+		}
+		assert.equal(seen[seen.length - 1], "done");
+		assert.equal(doneSent, true);
+	});
+});

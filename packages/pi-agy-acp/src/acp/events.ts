@@ -31,13 +31,25 @@ export interface AcpEditDiff {
 	newText: string;
 }
 
+/** Display-only facts of a native tool frame, for the replay cards. Pure
+ *  data lifted off the tool_call / tool_call_update payload (agy 1.5.21:
+ *  `kind` read|edit|execute|search|other, `title` such as "File notes.txt",
+ *  `locations[].path`, and a `rawOutput` that is a string or an object like
+ *  {output, exit_code}). Never used to run anything. */
+export interface AcpToolFrame {
+	kind?: string;
+	title?: string;
+	locations?: string[];
+	rawOutput?: unknown;
+}
+
 export type MappedUpdate =
 	| { kind: "text"; delta: string }
 	| { kind: "thought"; delta: string }
 	| { kind: "usage"; used: number }
-	| { kind: "tool_start"; toolCallId: string; name: string; args: Record<string, unknown>; diff?: AcpEditDiff; mcpServer?: string }
-	| { kind: "tool_done"; toolCallId: string; output?: string; diff?: AcpEditDiff; mcpServer?: string }
-	| { kind: "tool_error"; toolCallId: string; message: string; mcpServer?: string }
+	| { kind: "tool_start"; toolCallId: string; name: string; args: Record<string, unknown>; diff?: AcpEditDiff; mcpServer?: string; frame?: AcpToolFrame }
+	| { kind: "tool_done"; toolCallId: string; output?: string; diff?: AcpEditDiff; mcpServer?: string; frame?: AcpToolFrame }
+	| { kind: "tool_error"; toolCallId: string; message: string; mcpServer?: string; frame?: AcpToolFrame }
 	| { kind: "replay_user" }
 	| null;
 
@@ -76,6 +88,7 @@ export function mapUpdate(update: unknown): MappedUpdate {
 				// text. contentDiff on the update stays as a future-build
 				// fallback.
 				diff: contentDiff(u.content),
+				frame: toolFrame(u),
 			};
 		}
 		case "tool_call_update": {
@@ -90,7 +103,7 @@ export function mapUpdate(update: unknown): MappedUpdate {
 				const raw = stringField(u.rawOutput);
 				if (raw?.includes("approved but never executed")) return null;
 				const mcpServer = stringField(recordField(recordField(u._meta).mcp).server) ?? nativeMcpTool(u)?.server;
-				return { kind: "tool_error", toolCallId: id, message: raw ?? "tool failed", ...(mcpServer ? { mcpServer } : {}) };
+				return { kind: "tool_error", toolCallId: id, message: contentText(u.content) ?? raw ?? "tool failed", ...(mcpServer ? { mcpServer } : {}), frame: toolFrame(u) };
 			}
 			if (u.status === "completed") {
 				// content[] first (edits carry their diff there); rawOutput alone is
@@ -104,6 +117,7 @@ export function mapUpdate(update: unknown): MappedUpdate {
 					output: contentText(u.content) ?? stringField(u.rawOutput),
 					...(mcpServer ? { mcpServer } : {}),
 					...(diff ? { diff } : {}),
+					frame: toolFrame(u),
 				};
 			}
 			return null; // in_progress or unknown status: nothing to render yet
@@ -113,6 +127,19 @@ export function mapUpdate(update: unknown): MappedUpdate {
 			// the driver snapshot / future phases, not mapped to activities.
 			return null;
 	}
+}
+
+/** Display facts of a tool frame (see AcpToolFrame). */
+function toolFrame(u: Record<string, unknown>): AcpToolFrame {
+	const locations = Array.isArray(u.locations)
+		? u.locations.map((l) => stringField(recordField(l).path)).filter((p): p is string => p !== undefined)
+		: [];
+	return {
+		kind: stringField(u.kind),
+		title: stringField(u.title),
+		...(locations.length > 0 ? { locations } : {}),
+		...(u.rawOutput !== undefined ? { rawOutput: u.rawOutput } : {}),
+	};
 }
 
 /** MCP tools wrap their args in an `arguments` envelope

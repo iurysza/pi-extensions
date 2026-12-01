@@ -10,6 +10,8 @@
 // no process recycle on profile drift, notification cancel with teardown
 // fallback, and `session/load` resume. See docs/ACP-ADOPTION-PLAN.md section 9.
 
+import type { AcpToolFrame } from "./acp/events.js";
+
 export type DriverState = "idle" | "starting" | "ready" | "running" | "dead";
 
 export interface DriverProfile {
@@ -87,7 +89,7 @@ export type DriverActivity =
 	/** Stream-json emits a token count only; ACP carries the actual thought text in
 	 *  `delta`. The provider renders whichever is present. */
 	| { type: "thought"; tokens?: number; delta?: string }
-	| { type: "tool_start"; stepId?: number; name: string; args: Record<string, unknown>; mcpServer?: string; /** ACP only: the protocol toolCallId (stream-json carries numeric stepId instead). */ toolCallId?: string }
+	| { type: "tool_start"; stepId?: number; name: string; args: Record<string, unknown>; mcpServer?: string; /** ACP only: the protocol toolCallId (stream-json carries numeric stepId instead). */ toolCallId?: string; /** ACP only: display facts for the native replay cards. */ frame?: AcpToolFrame }
 	| {
 			type: "tool_done";
 			stepId?: number;
@@ -102,8 +104,10 @@ export type DriverActivity =
 			 *  content[] ({type:"diff", path, oldText?, newText}). Stream-json never
 			 *  sets it; the provider renders it without any git subprocess. */
 			diff?: { path: string; oldText?: string; newText: string };
+			/** ACP only: display facts for the native replay cards. */
+			frame?: AcpToolFrame;
 	  }
-	| { type: "tool_error"; stepId?: number; name: string; message: string; mcpServer?: string; toolCallId?: string }
+	| { type: "tool_error"; stepId?: number; name: string; message: string; mcpServer?: string; toolCallId?: string; frame?: AcpToolFrame }
 	| { type: "usage"; usage: AgyUsage }
 	/** Synthetic: injected by the provider when the MCP bridge receives a call
 	 *  (G9). Parks the turn: output is expected to stall while pi executes the

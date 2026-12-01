@@ -6,6 +6,8 @@
 - Stability: `request_permission` fails closed at once when Pi has no UI; permission dialogs close when their request ends; `session/cancel` is sent once per turn; the abort listener is removed when a turn settles.
 - No orphans: an exit hook kills every live agy process group, and a pid registry (`acp-pids/`) lets the next Pi start kill a server whose Pi was SIGKILLed. See `docs/PROCESS-LIFECYCLE.md`.
 - Removed the leftover stream-json staging from `src/acp/home.ts`.
+- Native tool replay: agy's own read, edit, write and shell calls show as real Pi cards (`read`, `edit` with an inline diff, `write`, `bash`), and web search, todos and MCP calls as a neutral `agy` card. Display only: nothing is re-run. See `ai-artifacts/specs/2026-12-01-agy-native-tool-replay.md`.
+- Fixed a crash in the prebundled build on the first native tool completion (helper functions declared inside a `switch` case were never initialised).
 
 ## 0.1.0
 

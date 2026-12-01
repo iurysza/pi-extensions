@@ -202,6 +202,15 @@ test("cursor activity cards keep the old one-line facts without repeating them",
   assert.deepEqual(card({ activityTitle: "Cursor edit" }, { content: [{ type: "text", text: "ok" }], details: { variant: "activity", summary: "a.ts", linesAdded: 2, linesRemoved: 1 } }), ["cursor Cursor edit", "a.ts · +2/-1"]);
   assert.deepEqual(card({ activityTitle: "Cursor web search" }, { content: [{ type: "text", text: "web search x\n\nError: rate limited" }], details: { variant: "activity" }, isError: true }, true), ["cursor Cursor web search", "Error: rate limited"]);
 });
+test("agy activity cards show the title and one fact line", () => {
+  const strip = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
+  const spec = specForTool({ name: "agy" })!;
+  assert.ok(spec, "agy has a card spec");
+  const card = (args: any, result: any, isError = false) => renderCard({ spec, args, result }, { icons: false, isError }).map(strip);
+  assert.deepEqual(card({ activityTitle: "web search", activitySummary: "antigravity cli" }, { content: [{ type: "text", text: "antigravity cli" }], details: { variant: "activity", summary: "antigravity cli" } }), ["agy web search", "antigravity cli"]);
+  assert.deepEqual(card({ activityTitle: "todos", activitySummary: "3 steps" }, { content: [{ type: "text", text: "[ ] a" }], details: { variant: "activity", summary: "3 steps", expandedText: "[ ] a" } }), ["agy todos", "3 steps"]);
+  assert.deepEqual(card({ activityTitle: "mcp" }, { content: [{ type: "text", text: "Error: boom" }], details: { variant: "activity", summary: "boom" }, isError: true }, true), ["agy mcp", "Error: boom"]);
+});
 test("cursor cloud cards read structured details, not the JSON text", () => {
   const a = { id: "34f7b2b2", url: "https://cursor.com/agents/bc-34f7b2b2", name: "cloud-1", status: "idle", repo: "https://github.com/o/nice-mermaid.nvim", ref: "main", model: "composer-2-5", elapsedMs: 28000, tools: 12, activity: "read README.md", text: "# Done" };
   const status = { content: [{ type: "text", text: JSON.stringify([a]) }], details: { agents: [a] } };

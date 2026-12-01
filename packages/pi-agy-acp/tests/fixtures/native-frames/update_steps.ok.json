@@ -1,0 +1,86 @@
+{
+  "agy": "1.5.21",
+  "description": "Native update_steps (todo list)",
+  "frames": [
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "call_2188549024652154529",
+      "name": "update_steps",
+      "args": {
+        "steps": [
+          {
+            "status": "pending",
+            "title": "Wash dishes and clear sink"
+          },
+          {
+            "status": "pending",
+            "title": "Wipe counters and stove"
+          },
+          {
+            "status": "pending",
+            "title": "Sweep and mop floor"
+          }
+        ]
+      },
+      "status": "in_progress",
+      "kind": "other",
+      "title": "Run update_steps",
+      "rawInput": {
+        "steps": [
+          {
+            "status": "pending",
+            "title": "Wash dishes and clear sink"
+          },
+          {
+            "status": "pending",
+            "title": "Wipe counters and stove"
+          },
+          {
+            "status": "pending",
+            "title": "Sweep and mop floor"
+          }
+        ]
+      }
+    },
+    {
+      "sessionUpdate": "tool_call_update",
+      "toolCallId": "call_2188549024652154529",
+      "name": "update_steps",
+      "args": {
+        "steps": [
+          {
+            "status": "pending",
+            "title": "Wash dishes and clear sink"
+          },
+          {
+            "status": "pending",
+            "title": "Wipe counters and stove"
+          },
+          {
+            "status": "pending",
+            "title": "Sweep and mop floor"
+          }
+        ]
+      },
+      "status": "completed",
+      "kind": "other",
+      "title": "Run update_steps",
+      "rawInput": {
+        "steps": [
+          {
+            "status": "pending",
+            "title": "Wash dishes and clear sink"
+          },
+          {
+            "status": "pending",
+            "title": "Wipe counters and stove"
+          },
+          {
+            "status": "pending",
+            "title": "Sweep and mop floor"
+          }
+        ]
+      }
+    }
+  ]
+}
