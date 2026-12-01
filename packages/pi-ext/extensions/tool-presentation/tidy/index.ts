@@ -89,6 +89,7 @@ import { readToolTiming, ToolTimeline } from "./timeline.js";
 
 import { buildToolBlock, cardParts, ExpandedCard, WidthAwareLines, TimelineTool, colorizeDiff } from "./cards/card.js";
 import { builtinSpec } from "./cards/specs/builtins.js";
+import { HERDR_INCOMING_MSG_TYPE, herdrChatIncomingSpec, parseIncomingHc } from "./cards/specs/herdr.js";
 import { cardRenderers, cardRuntime, specForTool } from "./cards/index.js";
 import { ChillState, chillRenderers, hasText } from "./chill.js";
 import { registerMessageCards } from "./message-cards.js";
@@ -108,6 +109,8 @@ class RichToolResult {
 	private richLines: string[] | undefined;
 	private richPending = false;
 	private expandedCard: ExpandedCard | undefined;
+	private compactWidth = -1;
+	private compactLinesCache: string[] | undefined;
 
 	constructor(
 		private readonly name: string,
@@ -121,23 +124,31 @@ class RichToolResult {
 	/** The plain expanded output, wrapped and capped. Edit and write diffs use rich rendering instead. */
 	private wrapped(width: number, background: (text: string) => string): string[] {
 		this.expandedCard ??= new ExpandedCard(
-			() => cardParts({ spec: builtinSpec(this.name), args: this.args, result: this.result }, { ...this.options, expanded: true }),
+			() => cardParts({ spec: builtinSpec(this.name, this.args), args: this.args, result: this.result }, { ...this.options, expanded: true }),
 			background,
 			() => this.options.expandedMaxLines,
 		);
 		return this.expandedCard.render(width);
 	}
 
-	invalidate(): void {}
+	invalidate(): void {
+		this.compactWidth = -1;
+		this.compactLinesCache = undefined;
+	}
 
 	render(width: number): string[] {
-		const compact = buildToolBlock(this.name, this.args, this.result, { ...this.options, expanded: false });
 		const background = (text: string) => this.theme.bg(this.options.isError ? "toolErrorBg" : "toolSuccessBg", text);
-		const compactLines = new WidthAwareLines(compact, background).render(width);
+		let compactLines = this.compactLinesCache;
+		if (!compactLines || this.compactWidth !== width) {
+			const compact = buildToolBlock(this.name, this.args, this.result, { ...this.options, expanded: false });
+			compactLines = new WidthAwareLines(compact, background).render(width);
+			this.compactWidth = width;
+			this.compactLinesCache = compactLines;
+		}
 		if (!this.options.expanded) return compactLines;
 
 		if (this.options.isError || (this.name !== "edit" && this.name !== "write")) return this.wrapped(width, background);
-		const fallback = buildToolBlock(this.name, this.args, this.result, { ...this.options, expanded: true }).slice(compact.length);
+		const fallback = buildToolBlock(this.name, this.args, this.result, { ...this.options, expanded: true }).slice(compactLines.length);
 
 		const key = [
 			this.name,
@@ -478,6 +489,28 @@ export function createTidyExtension(dependencies: TidyExtensionDependencies = {}
 			elapsedTimerByCallId.clear();
 		});
 		pi.registerMessageRenderer(DIFF_MSG_TYPE, (message: any) => new WidthAwareLines(message.details?.rows ?? String(message.content ?? "").split("\n")));
+		pi.registerMessageRenderer(HERDR_INCOMING_MSG_TYPE, (message: any, { expanded }: { expanded: boolean }, theme: Theme) => {
+			const details = message.details ?? parseIncomingHc(typeof message.content === "string" ? message.content : "") ?? {};
+			const bg = (text: string) => theme.bg("userMessageBg", text);
+			const parts = () => cardParts(
+				{ spec: herdrChatIncomingSpec, args: details, result: {} },
+				{ mode: tidyMode, icons: tidyIcons, expanded, isPartial: false },
+			);
+			return expanded
+				? new ExpandedCard(parts, bg, () => expandedMaxLines)
+				: new WidthAwareLines(() => { const { head, body, tail } = parts(); return [...head, ...body, ...tail]; }, bg);
+		});
+		pi.on("input", (event) => {
+			if (event.source !== "interactive") return { action: "continue" };
+			const parsed = parseIncomingHc(event.text);
+			if (!parsed) return { action: "continue" };
+			const content = event.images?.length ? [{ type: "text" as const, text: event.text }, ...event.images] : event.text;
+			const delivery = event.streamingBehavior ? { deliverAs: event.streamingBehavior } : { triggerTurn: true };
+			queueMicrotask(() => {
+				void pi.sendMessage({ customType: HERDR_INCOMING_MSG_TYPE, content, display: true, details: parsed }, delivery);
+			});
+			return { action: "handled" };
+		});
 		const showLastTurnDiff = (ctx: any) => {
 			if (!lastTurn.length) { ctx.ui.notify("No file changes recorded in the last turn.", "info"); return; }
 			const rows = buildTurnDiffBlock(lastTurn, { icons: tidyIcons }); pi.sendMessage({ customType: DIFF_MSG_TYPE, content: rows.join("\n"), display: true, details: { rows } });
