@@ -389,7 +389,7 @@ const activeDriver = (): TurnDriver => acpDriver;
 			{ status: outcome.status, error: outcome.error?.slice(0, 500), aborted: outcome.aborted },
 			outcome.status === "OK" ? "info" : "warn",
 		);
-		roundTrips.failAll(FAIL_REASON_TURN_END);
+		roundTrips.failAll(FAIL_REASON_TURN_END, { keepReplay: true });
 		// Closes a poll run that no display event flushed.
 		closePollRun();
 		// Stamp live escalations with the ended turn's conversation: the park

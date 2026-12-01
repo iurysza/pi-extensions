@@ -7,6 +7,8 @@
 - No orphans: an exit hook kills every live agy process group, and a pid registry (`acp-pids/`) lets the next Pi start kill a server whose Pi was SIGKILLed. See `docs/PROCESS-LIFECYCLE.md`.
 - Removed the leftover stream-json staging from `src/acp/home.ts`.
 - Native tool replay: agy's own read, edit, write and shell calls show as real Pi cards (`read`, `edit` with an inline diff, `write`, `bash`), and web search, todos and MCP calls as a neutral `agy` card. Display only: nothing is re-run. See `ai-artifacts/specs/2026-12-01-agy-native-tool-replay.md`.
+- Replay continuation: a turn that settles before Pi calls back (a slow permission dialog or hook) is still re-attached, and its reply is read instead of being replaced by a resume prompt.
+- Replay cards: finished cards no longer wait for a long background command (3 s hold bound, then "still running" and a follow-up card with the real result). Open cards at a bridge park work the same way. Every card of the last message sets `terminate` at turn end. Replay is also flushed after a redelivery turn, and the `pi.events` listeners are disposed on session shutdown.
 - Fixed a crash in the prebundled build on the first native tool completion (helper functions declared inside a `switch` case were never initialised).
 
 ## 0.1.0

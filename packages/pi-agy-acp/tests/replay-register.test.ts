@@ -168,4 +168,15 @@ describe("replay registration", () => {
 		};
 		assert.equal(replay.availability().neutral, false);
 	});
+
+	test("N7: session shutdown disposes the event listeners; a new session takes them up again", async () => {
+		const t = fakePi();
+		const replay = registerAgyReplay(t.pi);
+		recordRead(replay, "agy-replay-x-3");
+		await t.fire("session_shutdown", {});
+		assert.equal(t.consume("agy-replay-x-3", "read"), undefined, "no listener after shutdown");
+		await t.fire("session_start", { reason: "startup" }, { model: { provider: "agy" } });
+		recordRead(replay, "agy-replay-x-4");
+		assert.equal(t.consume("agy-replay-x-4", "read")?.isError, false, "listeners are back on the next session");
+	});
 });

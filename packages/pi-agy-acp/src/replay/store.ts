@@ -31,6 +31,14 @@ export class ReplayStore {
 		}
 	}
 
+	/** Ask Pi to stop after the batch that holds this card. Applies to cards
+	 *  of the last message of an agy turn, whose results were recorded earlier
+	 *  as non-terminating. A consumed card is past help and left alone. */
+	markTerminate(id: string): void {
+		const item = this.#results.get(id);
+		if (item && !item.result.terminate) item.result = { ...item.result, terminate: true };
+	}
+
 	has(id: string): boolean {
 		return this.#results.has(id);
 	}

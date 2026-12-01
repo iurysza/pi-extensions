@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, describe, expect, test } from "vitest";
+import { afterAll, afterEach, describe, expect, test, vi } from "vitest";
 import {
 	normalizeContext,
 	type Api,
@@ -22,6 +22,8 @@ import { ToolRoundTrips, createStreamSimple, type NativeDisplayEvent } from "../
 import { SessionStore } from "../src/sessions.js";
 import type { DriverActivity, DriverTurnRequest, TurnDriver, TurnHandle } from "../src/driver-types.js";
 import { ReplayStore, type ReplayAvailability } from "../src/replay/store.js";
+import { TurnRetention } from "../src/replay/peek.js";
+import { ReplayBook } from "../src/replay/turn.js";
 import type { AgyReplay } from "../src/replay/register.js";
 import { loadPair } from "./helpers/native-frames.js";
 
@@ -117,7 +119,19 @@ function userContext(prompt: string): TranscriptContext {
 }
 
 function replayDeps(availability: ReplayAvailability): AgyReplay {
-	return { store: new ReplayStore(), availability: () => availability };
+	const retention = new TurnRetention();
+	const book = new ReplayBook();
+	return {
+		store: new ReplayStore(),
+		book,
+		availability: () => availability,
+		retain: (ids, peek) => retention.retain(ids, peek),
+		reclaim: (ids) => retention.reclaim(ids),
+		release: () => {
+			retention.clear();
+			book.clear();
+		},
+	};
 }
 
 function setup(availability: ReplayAvailability, onNativeEvent?: (e: NativeDisplayEvent) => void) {
@@ -247,7 +261,7 @@ describe("native tool replay through the provider", () => {
 		assert.deepEqual(calls.map((c) => c.name), ["bash", "read"]);
 		const item = replay.store.consume(calls[0]!.id);
 		assert.equal(item?.result.terminate, false);
-		assert.match(item?.result.content[0]?.text ?? "", /did not report a result/);
+		assert.match(item?.result.content[0]?.text ?? "", /still running/);
 	});
 
 	test("a turn that ends with an unfinished card tells Pi not to call back", async () => {
@@ -340,5 +354,131 @@ describe("native tool replay through the provider", () => {
 		}
 		assert.equal(seen[seen.length - 1], "done");
 		assert.equal(doneSent, true);
+	});
+});
+
+describe("replay continuation and card timing (round 1)", () => {
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	test("F1: a turn that settles before Pi comes back is still re-attached, and its reply is read", async () => {
+		const { script, rt, replay, run } = setup(ALL);
+		const first = final(await (async () => {
+			const s = run(userContext("run it"));
+			script.push(startOf("run_command.ok"), doneOf("run_command.ok"));
+			return drain(s);
+		})());
+		const ids = toolCalls(first).map((c) => c.id);
+		// agy keeps working while a slow tool_call hook delays Pi: it streams the
+		// answer and settles. main.ts onTurnEnd then fails the turn's parks.
+		script.push({ type: "text", delta: "All done." });
+		script.end("All done.");
+		rt.failAll("antigravity turn ended with an unresolved pi tool call", { keepReplay: true });
+		for (const id of ids) assert.ok(rt.pendingIds.includes(id), "replay ids survive turn end");
+		replay.store.consume(ids[0]!);
+
+		const next = run(continuation(first, "run it", ids));
+		const msg = final(await drain(next));
+		assert.equal(script.runs, 1, "no resume prompt: no second driver.run");
+		assert.equal(msg.stopReason, "stop");
+		assert.equal((msg.content[0] as { text: string }).text, "All done.");
+	});
+
+	test("F1: a fresh pass drops stale parked replay ids", async () => {
+		const { script, rt, run } = setup(ALL);
+		const first = final(await (async () => {
+			const s = run(userContext("one"));
+			script.push(startOf("run_command.ok"), doneOf("run_command.ok"));
+			return drain(s);
+		})());
+		script.end("");
+		rt.failAll("turn ended", { keepReplay: true });
+		assert.equal(rt.pendingIds.length, 1);
+		const s2 = run(userContext("two"));
+		script.push({ type: "text", delta: "hi" });
+		script.end("hi");
+		await drain(s2);
+		assert.equal(rt.pendingIds.length, 0);
+		assert.equal(toolCalls(first).length, 1);
+	});
+
+	test("F2: finished cards are not held for a slow sibling past the bound", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+		const { script, replay, run } = setup(ALL);
+		const stream = run(userContext("bg"));
+		const events: AssistantMessageEvent[] = [];
+		const done = (async () => {
+			for await (const ev of stream) events.push(ev);
+		})();
+		// A long command stays open; a quick one finishes.
+		script.push(startOf("run_command.exit1"), startOf("read_file.ok"), doneOf("read_file.ok"));
+		await vi.advanceTimersByTimeAsync(1000);
+		assert.equal(events.some((e) => e.type === "done"), false, "still inside the bound");
+		await vi.advanceTimersByTimeAsync(2500);
+		await done;
+		const msg = final(events);
+		assert.equal(msg.stopReason, "toolUse");
+		const calls = toolCalls(msg);
+		assert.deepEqual(calls.map((c) => c.name), ["bash", "read"]);
+		const slow = replay.store.consume(calls[0]!.id);
+		assert.equal(slow?.result.isError, false);
+		assert.match(slow?.result.content[0]?.text ?? "", /still running/);
+		assert.equal(slow?.result.terminate, false);
+		assert.doesNotMatch(replay.store.consume(calls[1]!.id)?.result.content[0]?.text ?? "", /still running/);
+
+		// Pi ran the message; the slow command ends later and shows as a new card.
+		const next = run(continuation(msg, "bg", calls.map((c) => c.id)));
+		script.push(doneOf("run_command.exit1"));
+		const second = final(await drain(next));
+		assert.equal(second.stopReason, "toolUse");
+		const follow = toolCalls(second);
+		assert.deepEqual(follow.map((c) => c.name), ["bash"]);
+		assert.notEqual(follow[0]!.id, calls[0]!.id);
+		const real = replay.store.consume(follow[0]!.id);
+		assert.equal(real?.result.isError, true, "the real (failed) result lands on the follow-up card");
+		assert.equal(script.runs, 1);
+	});
+
+	test("F3: a card open at a bridge park gets a still running result and a follow-up card", async () => {
+		const events: NativeDisplayEvent[] = [];
+		const { script, rt, replay, run } = setup(ALL, (e) => events.push(e));
+		const stream = run(userContext("mix"));
+		script.push(startOf("run_command.ok"), { type: "bridge_call", callId: "bridge-1", name: "read", args: { path: "a" } });
+		const first = final(await drain(stream));
+		rt.track("bridge-1", "read"); // the MCP bridge parks the call itself
+		const ids = toolCalls(first).map((c) => c.id);
+		assert.match(replay.store.consume(ids[0]!)?.result.content[0]?.text ?? "", /still running/);
+
+		// The bridge result comes back; the native command ends afterwards.
+		const next = run(continuation(first, "mix", ids));
+		script.push(doneOf("run_command.ok"));
+		const second = final(await drain(next));
+		const follow = toolCalls(second);
+		assert.deepEqual(follow.map((c) => c.name), ["bash"]);
+		const real = replay.store.consume(follow[0]!.id);
+		assert.match(real?.result.content[0]?.text ?? "", /probe-ok/);
+		assert.equal(events.length, 0, "no legacy agy-native-event entry");
+	});
+
+	test("F3: an end frame with a foreign id is never adopted while two cards are open", async () => {
+		const { script, replay, run } = setup(ALL);
+		const stream = run(userContext("two"));
+		script.push(startOf("run_command.ok"), startOf("read_file.ok"));
+		const stray = doneOf("read_file.failed");
+		script.push(stray, doneOf("read_file.ok"), doneOf("run_command.ok"));
+		const msg = final(await drain(stream));
+		const read = toolCalls(msg).find((c) => c.name === "read")!;
+		assert.equal(replay.store.consume(read.id)?.result.isError, false, "the stray failure did not land on a card");
+	});
+
+	test("terminate: at turn end every card of the last message asks Pi not to call back", async () => {
+		const { script, replay, run } = setup(ALL);
+		const stream = run(userContext("end"));
+		script.push(startOf("read_file.ok"), startOf("run_command.ok"), doneOf("read_file.ok"));
+		script.end("done");
+		const calls = toolCalls(final(await drain(stream)));
+		assert.equal(calls.length, 2);
+		for (const c of calls) assert.equal(replay.store.consume(c.id)?.result.terminate, true);
 	});
 });

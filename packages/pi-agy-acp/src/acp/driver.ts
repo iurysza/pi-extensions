@@ -630,11 +630,12 @@ export class AcpDriver implements TurnDriver {
 				// Only native failures feed the silent-failure note: bridge tool
 				// errors are pi's own parking surface (the provider already surfaces
 				// them), not an agy-native tool the model failed to recover from.
-				if (!mapped.mcpServer) {
+				const failedServer = mapped.mcpServer ?? entry?.mcpServer;
+				if (!failedServer) {
 					turn.sawToolError = true;
 					turn.lastToolError = { name, message: mapped.message };
 				}
-				this.#emit(turn, { type: "tool_error", name, message: mapped.message, mcpServer: mapped.mcpServer ?? entry?.mcpServer, toolCallId: mapped.toolCallId, frame: mapped.frame });
+				this.#emit(turn, { type: "tool_error", name, message: mapped.message, mcpServer: failedServer, toolCallId: mapped.toolCallId, frame: mapped.frame });
 				return;
 			}
 			case "replay_user":

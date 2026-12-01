@@ -40,9 +40,12 @@ The built-in cards (`read`, `bash`, `edit`, `write`) use the `pi-ext` tidy host,
 
 ## Edge cases
 
-- A bridge call that parks while a card is still running gives that card a placeholder result (no terminate hint). A turn that ends with a card unfinished gives it a placeholder with `terminate`, so Pi does not call back.
-- A duplicate `tool_call` frame opens one card. An end frame under a different id is adopted only when exactly one card is open.
-- Known limit: if agy finishes its whole turn in the few milliseconds Pi needs to render the cards, the continuation finds no live turn. agy needs another model inference after a tool result, so this has not been seen.
+- Continuation after a settled turn: a replay park ends the Pi message while agy keeps working, so agy can finish before Pi calls back (a slow `tool_call` hook, for example, such as a permission dialog). The provider keeps the turn's handle (buffered events and outcome) in `AgyReplay.retain`, and the parked replay ids stay in `ToolRoundTrips` through turn end (`failAll(..., {keepReplay: true})`). The continuation `reclaim`s the handle and reads the rest of the turn. A fresh pass, shutdown, or the end of the continuation drops them.
+- Hold bound: Pi runs a message's tool calls only when the message ends. When some cards are finished and another stays open for `REPLAY_HOLD_MS` (3 s), the message ends. The open card gets a "still running in the background" result and stays open in the per-turn `ReplayBook`. Its real result arrives as a follow-up card in whichever message is open when the end frame comes.
+- A bridge call that parks while a card is still running does the same: the card shows "still running" (no terminate hint) and the real result becomes a follow-up card. An end frame under an unknown id is adopted only when exactly one card is open in the whole turn.
+- A turn that ends with a card unfinished gives it a placeholder. Every card of the last message gets `terminate`, so Pi does not call back. A redelivery turn (`lateHandle`) is flushed the same way.
+- A duplicate `tool_call` frame opens one card.
+- Known limit: if agy finishes its whole turn before Pi has rendered the cards and the hold has expired with nothing retained (a fresh pass dropped it), the continuation finds no live turn.
 
 ## Verify
 
