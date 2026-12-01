@@ -251,6 +251,16 @@ function runExitCleanups(): void {
 	}
 }
 
+/** True for a listener that only forwards the signal to the default action:
+ *  the `signal-exit` package (pulled in by lockfile and atomic-write helpers)
+ *  installs one on SIGINT/SIGTERM, runs ITS exit subscribers, then re-raises
+ *  the signal. It never fires the real 'exit' event, so treating it as a host
+ *  that owns shutdown would leave our cleanup unrun (found live: `pi -p` +
+ *  SIGINT left the pid record and staged home behind). */
+function isPassiveSignalListener(l: unknown): boolean {
+	return typeof l === "function" && /listeners\.length\s*===\s*\w+\.count/.test(String(l));
+}
+
 function removeExitHooks(): void {
 	if (exitListener) process.removeListener("exit", exitListener);
 	exitListener = undefined;
@@ -282,7 +292,8 @@ export function registerExitCleanup(
 	// Our own handlers are not "host" listeners.
 	const ours = new Set(signalHandlers.values());
 	const hasHostListener =
-		opts.hasHostListener ?? ((sig) => process.listeners(sig).some((l) => !ours.has(l as () => void)));
+		opts.hasHostListener ??
+		((sig) => process.listeners(sig).some((l) => !ours.has(l as () => void) && !isPassiveSignalListener(l)));
 	exitCleanups.add(cleanup);
 	if (!exitListener) {
 		exitListener = runExitCleanups;
@@ -303,7 +314,7 @@ export function registerExitCleanup(
 			// later it already received this delivery alongside us; re-raising
 			// would double-deliver (e.g. triggering a "Ctrl-C twice to quit" path
 			// on the first keypress). When nobody owns it, re-raise safely.
-			if (process.listenerCount(sig) === 0) process.kill(process.pid, sig);
+			if (process.listeners(sig).every(isPassiveSignalListener)) process.kill(process.pid, sig);
 		};
 		process.once(sig, handler);
 		signalHandlers.set(sig, handler);

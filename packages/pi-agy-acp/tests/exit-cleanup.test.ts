@@ -68,3 +68,52 @@ test("a host listener that exists at registration time keeps the signal host-own
 	assert.equal(process.listenerCount(SIG), base + 1, "only the host's listener");
 	process.removeListener(SIG, host);
 });
+
+// pi -p ships a `signal-exit` style SIGINT listener (from a lockfile dependency):
+// it re-raises the signal WITHOUT firing 'exit'. That must not count as a host
+// that owns shutdown. Runs in a child process because the signal kills it.
+test("a signal-exit style listener does not hide the cleanup: it runs, then the signal ends the process", async () => {
+	const { spawn } = await import("node:child_process");
+	const { mkdtempSync, existsSync, rmSync } = await import("node:fs");
+	const { tmpdir } = await import("node:os");
+	const path = await import("node:path");
+	const dir = mkdtempSync(path.join(tmpdir(), "exit-cleanup-"));
+	const marker = path.join(dir, "cleaned");
+	const mod = new URL("../src/mcp-server.ts", import.meta.url).pathname;
+	const script = `
+		import { writeFileSync } from "node:fs";
+		const { registerExitCleanup } = await import(${JSON.stringify(mod)});
+		// Same shape as signal-exit: only acts when it is the last listener, then re-raises.
+		const emitter = { count: 1 };
+		const sig = "SIGINT";
+		const fake = function () {
+			const listeners = process.listeners(sig);
+			if (listeners.length === emitter.count) {
+				process.removeListener(sig, fake);
+				process.kill(process.pid, sig);
+			}
+		};
+		// tsx installs its own SIGINT listener; drop it so only signal-exit's shape remains.
+		process.removeAllListeners(sig);
+		process.on(sig, fake);
+		registerExitCleanup(() => writeFileSync(${JSON.stringify(marker)}, "x"));
+		console.log("READY");
+		setInterval(() => {}, 1000);
+	`;
+	const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], {
+		stdio: ["ignore", "pipe", "inherit"],
+	});
+	try {
+		await new Promise<void>((resolve, reject) => {
+			child.stdout!.on("data", (d) => String(d).includes("READY") && resolve());
+			child.on("exit", () => reject(new Error("child exited early")));
+		});
+		const done = new Promise<NodeJS.Signals | null>((resolve) => child.once("exit", (_c, s) => resolve(s)));
+		child.kill("SIGINT");
+		assert.equal(await done, "SIGINT", "the process still dies by the signal");
+		assert.ok(existsSync(marker), "the cleanup ran before it died");
+	} finally {
+		child.kill("SIGKILL");
+		rmSync(dir, { recursive: true, force: true });
+	}
+}, 30000);
