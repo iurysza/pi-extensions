@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
 import { afterEach, test, vi } from "vitest";
 import { answerPoll, EscalationRegistry, POLL_HANDOFF_AFTER, POLL_WAIT_MS, ToolRoundTrips } from "../src/provider.js";
-import type { DriverActivity, DriverTurnRequest, StreamDriver } from "../src/driver.js";
+import type { DriverActivity, DriverTurnRequest, TurnDriver } from "../src/driver-types.js";
 
 const ESC = 20;
 
@@ -42,7 +42,7 @@ afterEach(() => {
 /** A ToolRoundTrips with a running escalated entry, built on real timers
  *  (the escalation window must fire before the fake timers take over). */
 async function escalatedRt(callId = "c1"): Promise<ToolRoundTrips> {
-	const rt = new ToolRoundTrips(new RecordingDriver() as unknown as StreamDriver, undefined, { escalateAfterMs: ESC });
+	const rt = new ToolRoundTrips(new RecordingDriver() as unknown as TurnDriver, undefined, { escalateAfterMs: ESC });
 	const res = await rt.onToolCall(callId, "bash", {}, new AbortController().signal);
 	assert.deepEqual(res, { escalated: true, callId, name: "bash" });
 	return rt;
@@ -148,7 +148,7 @@ test("answerPoll skips markDelivered when the signal aborted, so the result stay
 });
 
 test("answerPoll answers an unknown callId immediately with the error text", async () => {
-	const rt = new ToolRoundTrips(new RecordingDriver() as unknown as StreamDriver);
+	const rt = new ToolRoundTrips(new RecordingDriver() as unknown as TurnDriver);
 	vi.useFakeTimers();
 	const r = await answerPoll(rt, "nope", new AbortController().signal);
 	assert.equal(r.isError, true);
@@ -156,7 +156,7 @@ test("answerPoll answers an unknown callId immediately with the error text", asy
 });
 
 test("waitForSettle wakes when the original signal settles the call failed", async () => {
-	const rt = new ToolRoundTrips(new RecordingDriver() as unknown as StreamDriver, undefined, { escalateAfterMs: ESC });
+	const rt = new ToolRoundTrips(new RecordingDriver() as unknown as TurnDriver, undefined, { escalateAfterMs: ESC });
 	const ctrl = new AbortController();
 	const settled = rt
 		.onToolCall("c1", "exec_command", {}, ctrl.signal)
@@ -240,7 +240,7 @@ test("the answer after the cap arms the turn-end handoff", async () => {
 });
 
 test("a handed-off call keeps its redelivery path: settle stays claimable", async () => {
-	const rt = new ToolRoundTrips(new RecordingDriver() as unknown as StreamDriver, undefined, { escalateAfterMs: ESC });
+	const rt = new ToolRoundTrips(new RecordingDriver() as unknown as TurnDriver, undefined, { escalateAfterMs: ESC });
 	const settled = rt
 		.onToolCall("c1", "exec_command", {}, new AbortController().signal)
 		.then((r) => ("escalated" in r ? "escalated" : "resolved"), () => "rejected");

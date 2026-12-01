@@ -16,9 +16,9 @@ import {
 	SessionManager,
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
-import factory from "../extensions/index.js";
+import factory from "../src/main.js";
 
-const SCRATCH_ENV_KEYS = ["PI_CODING_AGENT_DIR", "HOME", "USERPROFILE", "AGY_AGENTS_ROOT", "AGY_BIN", "AGY_ENGINE"] as const;
+const SCRATCH_ENV_KEYS = ["PI_CODING_AGENT_DIR", "HOME", "USERPROFILE", "AGY_BIN"] as const;
 
 type Extension = (pi: ExtensionAPI) => void;
 
@@ -26,17 +26,15 @@ async function compactSeeded(entries: Array<{ customType: string; data: unknown 
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-compact-e2e-"));
 	const agentDir = path.join(dir, "agent");
 	const home = path.join(dir, "home");
-	fs.mkdirSync(path.join(agentDir, "antigravity-bridge"), { recursive: true });
+	fs.mkdirSync(path.join(agentDir, "pi-agy-acp"), { recursive: true });
 	fs.mkdirSync(home);
-	fs.writeFileSync(path.join(agentDir, "antigravity-bridge", "config.json"), JSON.stringify({ engine: "acp" }));
+	fs.writeFileSync(path.join(agentDir, "pi-agy-acp", "config.json"), JSON.stringify({}));
 	const agy = path.join(dir, "agy");
 	fs.writeFileSync(agy, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
 	const prevEnvs = SCRATCH_ENV_KEYS.map((k) => [k, process.env[k]] as const);
-	delete process.env.AGY_ENGINE;
 	process.env.PI_CODING_AGENT_DIR = agentDir;
 	process.env.HOME = home;
 	process.env.USERPROFILE = home;
-	process.env.AGY_AGENTS_ROOT = path.join(dir, "agents");
 	process.env.AGY_BIN = agy;
 	const prevCwd = process.cwd();
 	process.chdir(dir);

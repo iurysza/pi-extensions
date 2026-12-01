@@ -1,5 +1,5 @@
 // Runtime config for the antigravity provider. Persisted at
-// <agentDir>/antigravity-bridge/config.json so the /agy command can
+// <agentDir>/pi-agy-acp/config.json so the /agy command can
 // toggle settings that take effect on the next turn.
 //
 // Knobs today:
@@ -13,25 +13,23 @@
 import fs from "node:fs";
 import path from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { normalizeAgyAgentName } from "./agents.js";
 import { writeJsonAtomic } from "./atomic-write.js";
 
 /** pi's agent dir (env override PI_CODING_AGENT_DIR, else ~/.pi/agent); every
  *  bridge-owned path derives from it so isolated or rebranded pi homes keep
  *  their state together (issue #17). */
 export function bridgeDir(agentDir: string = getAgentDir()): string {
-	return path.join(agentDir, "antigravity-bridge");
+	return path.join(agentDir, "pi-agy-acp");
 }
 
 export function configPath(agentDir: string = getAgentDir()): string {
 	return path.join(bridgeDir(agentDir), "config.json");
 }
 
-/** Scoped extensions-data convention shared with other EstebanForge
- *  extensions: <configRoot>/extensions-data/<author>/<name>, anchored at
- *  dirname(getAgentDir()) so it relocates with the agent dir too. */
+/** Scoped extensions-data convention: <configRoot>/extensions-data/<author>/<name>,
+ *  anchored at dirname(getAgentDir()) so it relocates with the agent dir too. */
 export function extensionsDataDir(agentDir: string = getAgentDir()): string {
-	return path.join(path.dirname(agentDir), "extensions-data", "estebanforge", "pi-antigravity-bridge");
+	return path.join(path.dirname(agentDir), "extensions-data", "iurysza", "pi-agy-acp");
 }
 
 /** Daily debug logs land here, sorted by day, for post-mortems and user
@@ -40,14 +38,6 @@ export function logsDir(agentDir: string = getAgentDir()): string {
 	return path.join(extensionsDataDir(agentDir), "logs");
 }
 
-/** Native `agy acp` is the default for new installs; stream-json remains
- *  a fully supported fallback. */
-export type Engine = "stream-json" | "acp";
-
-/** The engine a fresh install runs when nothing is configured (no file key,
- *  no AGY_ENGINE): the official ACP server. Unknown/stale stored values also
- *  fall back here. Startup checks that the required agy CLI is available. */
-export const DEFAULT_ENGINE: Engine = "acp";
 export type AgyMode = "accept-edits" | "plan";
 export type ThinkingTier = "low" | "medium" | "high" | "xhigh";
 export type BridgeTools = "none" | "mcp" | "all" | "codemode";
@@ -99,14 +89,11 @@ export interface AcpConfig {
 }
 
 export interface AgyConfig {
-	/** Engine. Switching requires a pi restart (drivers wire at load). */
-	engine: Engine;
-	/** Official-server ACP engine options (used when engine = "acp"). */
+	/** `agy acp` options. */
 	acp: AcpConfig;
 	mode: AgyMode;
 	/** Fresh-conversation handoff style. "digest" (default) ships the bounded
-	 *  context digest; "sync" ships canonical history checkpoints (ACP only —
-	 *  stream-json keeps the digest path regardless). AGY_HANDOFF=sync opts in. */
+	 *  context digest; "sync" ships canonical history checkpoints . AGY_HANDOFF=sync opts in. */
 	handoff: "digest" | "sync";
 	/** Fail-closed kill switch for provider turns. ON = every provider turn
 	 *  is refused visibly: the agy CLI has no review-only enforcement on any
@@ -127,37 +114,10 @@ export interface AgyConfig {
 	 *  without review. The ask tool withholds the flag on plan runs;
 	 *  accept-edits runs need it to avoid hanging on the unanswerable prompt. */
 	skipPermissions: boolean;
-	/** AskAntigravity tool: default model alias (flash/pro/gemini or exact). */
-	defaultModel: string;
-	/** AskAntigravity tool: default thinking tier when the alias names none. */
-	defaultThinking: ThinkingTier;
-	/** Register the AskAntigravity one-shot delegation tool. Default on.
-	 *  off removes the tool entirely for users who want only the provider
-	 *  and models (no delegation tool in the model's window context).
-	 *  Takes effect at pi start (or /reload). */
-	askTool: boolean;
-	/** Register the agy_web_search + agy_read_url Pi tools. Default OFF:
-	 *  inside Antigravity sessions the model already has native web tools;
-	 *  these exist for NON-Antigravity provider sessions and every call
-	 *  spends Antigravity quota. Takes effect at pi start (or /reload). */
-	webTools: boolean;
-	/** Set after the one-time notice about a leftover legacy invokeTool patch
-	 *  on the installed pi. The notice never repeats; /agy patch-cleanup is
-	 *  always available. */
-	patchCleanupNotified?: boolean;
-	/** Consent record for the stream-json warning modal (google-antigravity/
-	 *  antigravity-cli#1890: 4x custom-agent quota rate on agy 1.5.17+, and the
-	 *  engine runs outside Google's sanctioned integration surface). Set when
-	 *  the user explicitly keeps stream-json or switches away; absent/false
-	 *  re-asks on the next TUI start. Never set by headless runs. */
-	streamJsonAcknowledged?: boolean;
 	/** config.json values that were present but unparseable and fell back or
 	 *  failed closed (issue #23). Surfaced by /agy doctor; undefined when
 	 *  every value parsed. Computed per load, never persisted by saveConfig. */
 	parseWarnings?: string[];
-	/** Custom agy agent for stream-json turns (`--agent`, /agy agent).
-	 *  Absent = agy's default agent. ACP turns ignore it (no protocol slot). */
-	agent?: string;
 	/** Which pi tools the MCP bridge exposes to agy: "none" (bridge off),
 	 *  "all" (every registered non-core-builtin tool incl. other Ask*
 	 *  delegations; pi 1.x builtin MCP/discovery tools ride the proxied pair on
@@ -188,11 +148,6 @@ export interface AgyConfig {
 	 *  message, and a conversation opened mid-session starts without prior
 	 *  pi-side context. */
 	digest: boolean;
-	/** Migration marker (issue #25): set once when a stale persisted
-	 *  digest:false from the pre-default-flip era is upgraded to the ON
-	 *  default. Presence keeps later deliberate `/agy digest off` choices
-	 *  from being re-migrated. */
-	digestMigrated?: boolean;
 	/** Prepend pi's composed system prompt (pi tool guidance + the global
 	 *  agent-dir AGENTS.md and ancestor AGENTS.md/CLAUDE.md) to the FIRST
 	 *  prompt of each fresh agy conversation.
@@ -231,15 +186,10 @@ export interface AgyConfig {
 }
 
 const DEFAULTS: AgyConfig = {
-	engine: DEFAULT_ENGINE,
 	mode: "accept-edits",
 	handoff: "digest",
 	readOnly: false,
 	skipPermissions: true,
-	defaultModel: "gemini-4-hydrogen",
-	defaultThinking: "medium",
-	askTool: true,
-	webTools: false,
 	bridgeTools: "all",
 	digest: true,
 	systemPrompt: true,
@@ -354,35 +304,6 @@ function readConfigFile(configPath: string): Partial<AgyConfig> {
 	return {};
 }
 
-/** Strip the retired acp.bin key from the raw config file; returns true when
- *  removed. Raw passthrough on purpose (no defaults merge): users keep their
- *  minimal hand-edited shape instead of gaining the full default set. */
-export function removeLegacyAcpBin(configFile: string = configPath()): boolean {
-	const file = readConfigFile(configFile) as Record<string, unknown>;
-	if (!file.acp || typeof file.acp !== "object" || Array.isArray(file.acp)) return false;
-	const acp = file.acp as Record<string, unknown>;
-	if (!("bin" in acp)) return false;
-	delete acp.bin;
-	writeJsonAtomic(configFile, file);
-	return true;
-}
-
-/** One-time handoff for upgraders from the digest-off default era (issue
- *  #25): pre-flip saves baked digest:false into config.json as a bare
- *  default, and silently keeping it makes mid-session handoffs lose
- *  history. Runs at session_start (loadConfig stays side-effect free);
- *  AGY_DIGEST env wins; the marker key keeps a deliberate post-migration
- *  `/agy digest off` from being flipped back. Returns whether a stale
- *  false was rewritten (caller warns once). */
-export function migrateStaleDigestDefault(configFile: string = configPath()): { migrated: boolean } {
-	const file = readConfigFile(configFile);
-	if (process.env.AGY_DIGEST !== undefined) return { migrated: false };
-	if (file.digestMigrated) return { migrated: false };
-	if (file.digest !== false) return { migrated: false };
-	saveConfig({ digest: true, digestMigrated: true }, configFile);
-	return { migrated: true };
-}
-
 /** Load config merged over defaults. Env vars override the file when set. */
 export function loadConfig(configFile: string = configPath()): AgyConfig {
 	let file: Partial<AgyConfig> = readConfigFile(configFile);
@@ -392,17 +313,6 @@ export function loadConfig(configFile: string = configPath()): AgyConfig {
 	// The naive OR `env === "plan" || file.mode === "plan"` would ignore an
 	// explicit AGY_MODE=accept-edits when the file says plan, violating the
 	// documented precedence. Check env first.
-	// Engine: narrow to the known set; anything else (incl. the pre-1.3.2
-	// "sqlite" value) falls back to the default engine, same as an absent key.
-	// One absence exception: a config file WITHOUT an engine key belongs to an
-	// existing install (saveConfig persists the resolved legacy engine), and
-	// the acp default is for new installs only - an existing install keeps
-	// the legacy stream-json engine. existsSync is false on EACCES too, which reads as fresh
-	// and picks acp; an unreadable config dir is a broken install either way.
-	const freshInstall = !fs.existsSync(configFile);
-	const engineFallback = freshInstall || file.engine !== undefined ? DEFAULT_ENGINE : "stream-json";
-	const engine = narrowEngine(String(process.env.AGY_ENGINE ?? file.engine ?? engineFallback).toLowerCase());
-
 	const mode: AgyMode =
 		process.env.AGY_MODE !== undefined
 			? process.env.AGY_MODE === "plan"
@@ -434,24 +344,6 @@ export function loadConfig(configFile: string = configPath()): AgyConfig {
 				? false
 				: !["0", "false", "off"].includes(envReadOnly.trim().toLowerCase())
 			: parseReadOnlyValue(file.readOnly, parseWarnings);
-
-	const defaultModelRaw =
-		process.env.AGY_DEFAULT_MODEL ?? file.defaultModel ?? DEFAULTS.defaultModel;
-	const defaultModel =
-		typeof defaultModelRaw === "string" ? defaultModelRaw.trim() || DEFAULTS.defaultModel : DEFAULTS.defaultModel;
-
-	const envThink = process.env.AGY_DEFAULT_THINKING;
-	const thinkRaw = String(envThink ?? file.defaultThinking ?? DEFAULTS.defaultThinking).toLowerCase();
-	const defaultThinking: ThinkingTier =
-		thinkRaw === "low" || thinkRaw === "high" || thinkRaw === "xhigh" ? thinkRaw : "medium";
-
-	const askTool = process.env.AGY_ASK_TOOL !== undefined
-		? ["1", "true", "on"].includes(process.env.AGY_ASK_TOOL.toLowerCase())
-		: parseBoolish(file.askTool, "askTool", DEFAULTS.askTool, parseWarnings);
-
-	const webTools = process.env.AGY_WEB_TOOLS !== undefined
-		? ["1", "true", "on"].includes(process.env.AGY_WEB_TOOLS.toLowerCase())
-		: parseBoolish(file.webTools, "webTools", DEFAULTS.webTools, parseWarnings);
 
 	const bridgeRaw = String(process.env.AGY_BRIDGE_TOOLS ?? file.bridgeTools ?? DEFAULTS.bridgeTools).toLowerCase();
 	const bridgeTools: BridgeTools =
@@ -526,43 +418,21 @@ export function loadConfig(configFile: string = configPath()): AgyConfig {
 		: parseBoolish(fileAcp.sessionRetryOnTimeout, "acp.sessionRetryOnTimeout", DEFAULTS.acp.sessionRetryOnTimeout, parseWarnings);
 	const acp: AcpConfig = { usageEstimate, sessionTimeoutMs, sessionRetryOnTimeout };
 
-	// Custom agent for stream-json turns (--agent). Env wins over the file
-	// (same pattern as mode). Normalized (trim/cap/control-strip); an empty
-	// result means agy's default agent.
-	const agentRaw: unknown = process.env.AGY_AGENT ?? file.agent;
-	const agent = normalizeAgyAgentName(typeof agentRaw === "string" ? agentRaw : undefined);
-
 	return {
-		engine,
 		acp,
 		mode,
 		handoff,
 		readOnly,
 		skipPermissions,
-		defaultModel,
-		defaultThinking,
-		askTool,
-		webTools,
 		bridgeTools,
 		escalateLongTools,
 		digest,
 		systemPrompt,
 		turnTimeoutMin,
 		inactivityTimeoutMin,
-		agent,
 		approvals: { gateMode, mode: gateAskMode },
-		patchCleanupNotified: file.patchCleanupNotified === true,
-		streamJsonAcknowledged: file.streamJsonAcknowledged === true,
 		parseWarnings: parseWarnings.length > 0 ? parseWarnings : undefined,
 	};
-}
-
-/** Narrow a raw engine string to the known set; anything unknown (incl. the
- *  pre-1.3.2 "sqlite" value) falls to the default engine. Shared by
- *  loadConfig's effective-engine resolution and saveConfig's persistence so
- *  the two can never drift. */
-function narrowEngine(raw: string): Engine {
-	return raw === "acp" || raw === "stream-json" ? raw : DEFAULT_ENGINE;
 }
 
 /** Atomically persist a config patch (temp + rename). Merges onto the RAW
@@ -580,13 +450,6 @@ export function saveConfig(patch: ConfigPatch, configFile: string = configPath()
 	// triggers normalization (a null becomes the default shape, never null).
 	const fileAcp: Partial<AcpConfig> = file.acp && typeof file.acp === "object" ? file.acp : {};
 	const fileApprovals: Partial<GateConfig> = file.approvals && typeof file.approvals === "object" ? file.approvals : {};
-	// Engine persistence follows loadConfig's continuity rule minus env (env
-	// must never be baked into the file). A legacy file without an engine key
-	// persists "stream-json": the bare DEFAULTS spread below would otherwise
-	// write the acp default into an existing install's file on any unrelated
-	// save, switching an existing install to ACP on the next start.
-	const persistedEngine = patch.engine ?? file.engine
-		?? (fs.existsSync(configFile) ? "stream-json" : DEFAULT_ENGINE);
 	const { acp: patchAcp, ...restPatch } = patch;
 	const mergedAcp: AcpConfig = {
 		usageEstimate: patchAcp?.usageEstimate ?? fileAcp.usageEstimate ?? DEFAULTS.acp.usageEstimate,
@@ -616,7 +479,6 @@ export function saveConfig(patch: ConfigPatch, configFile: string = configPath()
 			: {}),
 		...restPatch,
 		acp: mergedAcp,
-		engine: narrowEngine(String(persistedEngine).toLowerCase()),
 		// Computed per load; a raw file spread must never persist it.
 		parseWarnings: undefined,
 	};

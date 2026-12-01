@@ -14,7 +14,7 @@ import {
 	type BridgeCallResultShape,
 } from "../src/provider.js";
 import { GATE_MARKER } from "../src/approval-gate.js";
-import type { StreamDriver, DriverActivity, DriverTurnRequest } from "../src/driver.js";
+import type { TurnDriver, DriverActivity, DriverTurnRequest } from "../src/driver-types.js";
 
 // --- shared harness -----------------------------------------------------------
 
@@ -243,7 +243,7 @@ function parkSpy(tickets: string[]): ParkSpy {
 
 test("provider park: onApproval emits the shadow toolUse and the result maps to allow", () => {
 	const d = new RecordingDriver();
-	const rt = new ToolRoundTrips(d as unknown as StreamDriver);
+	const rt = new ToolRoundTrips(d as unknown as TurnDriver);
 	const park = parkSpy(["t1"]);
 	rt.approvalPark = park;
 	rt.onApproval("t1", JSON.parse(hookPayload()) as never);
@@ -268,7 +268,7 @@ test("provider park: onApproval emits the shadow toolUse and the result maps to 
 
 test("provider park: error result (extension block or policy deny) maps to deny with the text", () => {
 	const d = new RecordingDriver();
-	const rt = new ToolRoundTrips(d as unknown as StreamDriver);
+	const rt = new ToolRoundTrips(d as unknown as TurnDriver);
 	const park = parkSpy(["t2"]);
 	rt.approvalPark = park;
 	rt.onApproval("t2", JSON.parse(hookPayload("create_file", { TargetFile: "/w/a", CodeContent: "x" })) as never);
@@ -282,7 +282,7 @@ test("provider park: error result (extension block or policy deny) maps to deny 
 
 test("provider park: unwired park denies fail-closed and parks nothing", () => {
 	const d = new RecordingDriver();
-	const rt = new ToolRoundTrips(d as unknown as StreamDriver);
+	const rt = new ToolRoundTrips(d as unknown as TurnDriver);
 	rt.onApproval("t3", JSON.parse(hookPayload()) as never);
 	assert.deepEqual(d.pushed, [], "no toolUse without a wired park");
 	assert.equal(rt.pendingIds.includes("t3"), false);
@@ -290,7 +290,7 @@ test("provider park: unwired park denies fail-closed and parks nothing", () => {
 
 test("provider park: ungated native tool denies without parking", () => {
 	const d = new RecordingDriver();
-	const rt = new ToolRoundTrips(d as unknown as StreamDriver);
+	const rt = new ToolRoundTrips(d as unknown as TurnDriver);
 	const park = parkSpy(["t4"]);
 	rt.approvalPark = park;
 	rt.onApproval("t4", JSON.parse(hookPayload("view_file", { TargetFile: "/w/x" })) as never);
@@ -303,7 +303,7 @@ test("provider park: ungated native tool denies without parking", () => {
 
 test("provider park: timeout denies fail-closed; the late result logs approval-late", async () => {
 	const d = new RecordingDriver();
-	const rt = new ToolRoundTrips(d as unknown as StreamDriver);
+	const rt = new ToolRoundTrips(d as unknown as TurnDriver);
 	const park = parkSpy(["t5"]);
 	rt.approvalPark = park;
 	// Fire the park timer (APPROVAL_PARK_MS) with fake time. Fake timers arm
@@ -326,7 +326,7 @@ test("provider park: timeout denies fail-closed; the late result logs approval-l
 
 test("provider park: G9 args are stripped of marker fields before the toolUse", () => {
 	const d = new RecordingDriver();
-	const rt = new ToolRoundTrips(d as unknown as StreamDriver);
+	const rt = new ToolRoundTrips(d as unknown as TurnDriver);
 	const p = rt.onToolCall("c9", "bash", { command: "ls", [GATE_MARKER]: true, __agyTicket: "forged" }, new AbortController().signal);
 	rt.resolve("c9", "out", false);
 	return p.then((r) => {
@@ -341,7 +341,7 @@ test("provider park: G9 args are stripped of marker fields before the toolUse", 
 
 test("provider park: failAll settles parked approvals with a deny", () => {
 	const d = new RecordingDriver();
-	const rt = new ToolRoundTrips(d as unknown as StreamDriver);
+	const rt = new ToolRoundTrips(d as unknown as TurnDriver);
 	const park = parkSpy(["t6"]);
 	rt.approvalPark = park;
 	rt.onApproval("t6", JSON.parse(hookPayload()) as never);

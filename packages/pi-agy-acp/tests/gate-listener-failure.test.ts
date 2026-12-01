@@ -12,7 +12,7 @@ vi.mock("../src/mcp-server.js", async (importOriginal) => {
 	return { ...actual, startMcpServer: async () => ({ ok: false as const, reason: "forced listener failure in test" }) };
 });
 
-const gateOn = { engine: "stream-json", approvals: { gateMode: "shadow", mode: "allow" } };
+const gateOn = { approvals: { gateMode: "shadow", mode: "allow" } };
 
 test("gate startup: a failed listener leaves the gate refusing turns", { timeout: 30000 }, async () => {
 	const session = await startSession(gateOn, {});

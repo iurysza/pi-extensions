@@ -42,8 +42,7 @@ test("handoff toast: session restore is not a switch, stays silent", () => {
 
 // The handler reproduces the provider's binding key from ctx data; these pin
 // the exported derivation it depends on.
-test("sessionKey export: sid-scoped, engine-suffixed, cwd fallback", () => {
-	assert.equal(sessionKey({ sessionId: "s1" }, "/tmp/x", "stream-json"), "sid:s1");
-	assert.equal(sessionKey({ sessionId: "s1" }, "/tmp/x", "acp"), "sid:s1@acp");
-	assert.equal(sessionKey(undefined, "/tmp/x", "stream-json"), "cwd:/tmp/x");
+test("sessionKey export: sid-scoped, @acp-suffixed, cwd fallback", () => {
+	assert.equal(sessionKey({ sessionId: "s1" }, "/tmp/x"), "sid:s1@acp");
+	assert.equal(sessionKey(undefined, "/tmp/x"), "cwd:/tmp/x@acp");
 });

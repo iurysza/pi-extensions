@@ -9,7 +9,7 @@
 // streamSimple must detect these worker tools via getCurrentTools(context.messages),
 // log a warning, and finalize immediately with "stop" without driving any backend turns.
 //
-// Run: npx vitest run packages/pi-antigravity-bridge/tests/provider-observational-memory.test.ts
+// Run: npx vitest run packages/pi-agy-acp/tests/provider-observational-memory.test.ts
 
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -29,13 +29,13 @@ import {
 	_resetObservationalMemoryWarnedForTesting,
 } from "../src/provider.js";
 import { SessionStore } from "../src/sessions.js";
-import type { DriverActivity, DriverTurnRequest } from "../src/driver.js";
+import type { DriverActivity, DriverTurnRequest } from "../src/driver-types.js";
 
 const model: Model<Api> = {
 	id: "gemini-flash",
 	name: "Gemini 3.8 Flash",
 	api: "agy-bridge" as Api,
-	provider: "antigravity",
+	provider: "agy",
 	baseUrl: "agy-bridge://antigravity",
 	reasoning: false,
 	input: ["text"],

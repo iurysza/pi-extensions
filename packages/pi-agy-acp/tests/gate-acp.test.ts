@@ -1,8 +1,8 @@
 // Delivery of the approval gate into staged ACP homes (issue #18). The ACP
 // server honors PreToolUse hooks from <stagedHome>/config/hooks.json (probed
 // live on agy 1.5.12 with a workspace positive control; see
-// scripts/probe-acp-hooks.mjs), so the gate rides the same private-per-pid
-// staging the stream-json engine uses: the connection merges the session's
+// scripts/probe-acp-hooks.mjs), so the gate rides private-per-pid
+// staging: the connection merges the session's
 // gate group into the staged home at spawn. Tests cover the merge semantics
 // and the wiring; the hook FIRING inside a real agy turn is probe evidence,
 // not a unit test. All staging happens under tmp roots, never the real home.

@@ -27,12 +27,11 @@ import {
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import { logsDir } from "./config.js";
-import { unregisterBridgeServer } from "./mcp-registration.js";
 import { startMcpServer, type McpBridgeDeps, type McpServerHandle, type McpStartResult } from "./mcp-server.js";
 import { SessionStore } from "./sessions.js";
 
-const REALM_KEY = Symbol.for("pi-antigravity-bridge.runtime");
-const REALM_BRAND = Symbol.for("pi-antigravity-bridge.realm.brand");
+const REALM_KEY = Symbol.for("pi-agy-acp.runtime");
+const REALM_BRAND = Symbol.for("pi-agy-acp.realm.brand");
 
 /** The approval hook script of this realm (one per process, realmToken embedded). */
 export function approvalHookScriptPath(): string {
@@ -209,7 +208,6 @@ class Realm implements BridgeRealm {
 			const started = await starting;
 			await started.handle?.close();
 			fs.rmSync(approvalHookScriptPath(), { force: true });
-			unregisterBridgeServer(process.pid);
 		})().catch(() => {
 			/* best effort */
 		});

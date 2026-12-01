@@ -1,8 +1,7 @@
 // Unit tests for the artifact scan (src/artifacts.ts) and the brain-dir
 // helper (src/agy-paths.ts). Filesystem behavior is exercised against real
 // temp dirs: media mapping, skip rules, symlink rejection, missing-dir
-// tolerance, newest-first ordering. UI is not unit-tested (same policy as
-// the engine picker).
+// tolerance, newest-first ordering. UI is not unit-tested.
 // Run: npm test
 
 import assert from "node:assert/strict";
@@ -26,12 +25,11 @@ function touch(dir: string, name: string, bytes = 10, mtimeMs?: number): string 
 
 // --- agy-paths ---------------------------------------------------------------
 
-test("agyBrainRoot: per-engine scope, raw conversation id joins", () => {
+test("agyBrainRoot: CLI brain dir, raw conversation id joins", () => {
 	const home = os.tmpdir();
-	assert.equal(agyBrainRoot("stream-json", home), path.join(home, ".gemini", "antigravity-cli", "brain"));
-	assert.equal(agyBrainRoot("acp", home), path.join(home, ".gemini", "antigravity-cli", "brain"));
+	assert.equal(agyBrainRoot(home), path.join(home, ".gemini", "antigravity-cli", "brain"));
 	assert.equal(
-		agyConversationDir("acp", "36373b4d-1234", home),
+		agyConversationDir("36373b4d-1234", home),
 		path.join(home, ".gemini", "antigravity-cli", "brain", "36373b4d-1234"),
 	);
 });

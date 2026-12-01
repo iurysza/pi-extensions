@@ -9,14 +9,12 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import factory from "../extensions/index.js";
+import factory from "../src/main.js";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 type Handler = (event: unknown, ctx: unknown) => void | Promise<void>;
 
 const AGY_ENV_KEYS = [
-	"AGY_ASK_TOOL",
-	"AGY_WEB_TOOLS",
 	"AGY_DIGEST",
 	"AGY_SYSTEM_PROMPT",
 	"AGY_SKIP_PERMISSIONS",
@@ -37,10 +35,10 @@ function tempAgentDir(withConfig: Record<string, unknown> | null): string {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-toast-"));
 	const agentDir = path.join(dir, "agent");
 	if (withConfig) {
-		// configPath() = <agentDir>/antigravity-bridge/config.json
-		fs.mkdirSync(path.join(agentDir, "antigravity-bridge"), { recursive: true });
+		// configPath() = <agentDir>/pi-agy-acp/config.json
+		fs.mkdirSync(path.join(agentDir, "pi-agy-acp"), { recursive: true });
 		fs.writeFileSync(
-			path.join(agentDir, "antigravity-bridge", "config.json"),
+			path.join(agentDir, "pi-agy-acp", "config.json"),
 			JSON.stringify(withConfig),
 		);
 	} else {

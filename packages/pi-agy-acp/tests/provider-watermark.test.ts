@@ -4,8 +4,7 @@
 // Reproduction at the provider layer, engine-agnostic: a fake driver returns a
 // conversationId DIFFERENT from the stored one. That is exactly what the ACP
 // driver does when session/load fails and it falls back to a fresh session
-// ("session-load-failed-creating-fresh"), and what stream-json does when the
-// CLI drops a stale --conversation id. The provider must detect the swap at
+// ("session-load-failed-creating-fresh"). The provider must detect the swap at
 // the end-of-turn write-back and DROP the stale record: the recreated
 // conversation has seen nothing, so the next turn must re-deliver the backlog
 // (digest from watermark 0) and re-arm the system-prompt gate.
@@ -28,9 +27,8 @@ import {
 	ToolRoundTrips,
 	createStreamSimple,
 } from "../src/provider.js";
-import { resetSyspromptAgentForTests } from "../src/sysprompt-agent.js";
 import { SessionStore } from "../src/sessions.js";
-import type { StreamDriver, DriverTurnRequest } from "../src/driver.js";
+import type { DriverTurnRequest, TurnDriver } from "../src/driver-types.js";
 
 const SYS = "You are pi. Follow AGENTS.md.";
 
@@ -38,8 +36,8 @@ const model: Model<Api> = {
 	id: "gemini-flash",
 	name: "Gemini 3.6 Flash (Medium)",
 	api: "agy-bridge" as Api,
-	provider: "antigravity",
-	baseUrl: "agy-bridge://antigravity",
+	provider: "agy",
+	baseUrl: "agy-bridge://agy",
 	reasoning: false,
 	input: ["text"],
 	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -78,7 +76,7 @@ type FakeOutcome = string | { conversationId?: string; status?: "OK" | "ERROR" |
 
 function harness(outcomes: FakeOutcome[]): Harness {
 	const seen: { opts?: DriverTurnRequest } = {};
-	const driver: StreamDriver = {
+	const driver: TurnDriver = {
 		run: async (opts: DriverTurnRequest) => {
 			seen.opts = opts;
 			const raw = outcomes.shift();
@@ -96,7 +94,7 @@ function harness(outcomes: FakeOutcome[]): Harness {
 				pushExternal: () => {},
 			};
 		},
-	} as unknown as StreamDriver;
+	} as unknown as TurnDriver;
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-watermark-"));
 	const store = new SessionStore(path.join(dir, "sessions.json"));
 	const streamSimple = createStreamSimple({
@@ -200,33 +198,29 @@ test("recreated conversation: stale record is dropped and the backlog is re-deli
 });
 
 test("recreated conversation: system-prompt gate re-arms on the next turn", async () => {
-	// Staged-agent delivery: re-arm means the fresh conversation's carrier
-	// body is REFRESHED with the current system prompt, and the prompt line
-	// never carries the block.
+	// Inline delivery: re-arm means the fresh conversation's first prompt
+	// carries the CURRENT system prompt block again.
 	const SYS2 = "You are pi v2. Follow the NEW rules.";
-	const root = fs.mkdtempSync(path.join(os.tmpdir(), "agy-wm-agents-"));
-	await withEnv({ AGY_DIGEST: "1", AGY_SYSTEM_PROMPT: "on", AGY_AGENTS_ROOT: root }, async () => {
-		resetSyspromptAgentForTests();
+	await withEnv({ AGY_DIGEST: "1", AGY_SYSTEM_PROMPT: "on" }, async () => {
 		const h = harness(["conv-a", "conv-b", "conv-c"]);
 		try {
 			await runTurn(h, ["first task"], SYS);
+			assert.ok((h.seen.opts?.prompt ?? "").includes(SYS), "the fresh first turn carries the block inline");
 			await runTurn(h, ["first task", "second"], SYS);
 			// Turn 2 (the recreation turn itself) still rides the OLD gate: the
 			// decision happens before the driver can swap the conversation. This
 			// is the documented residual; recovery starts on the next turn.
 			assert.ok(!(h.seen.opts?.prompt ?? "").includes(SYS2));
+			assert.ok(!(h.seen.opts?.prompt ?? "").includes(SYS), "a bound turn keeps the gate closed");
 			await runTurn(h, ["first task", "second", "continue"], SYS2);
 			// Dropped record => existing is null => the gate is open again: the
-			// carrier body is refreshed with the CURRENT system prompt and the
-			// prompt line stays bare.
-			const agent = h.seen.opts?.agent ?? "";
-			assert.ok(agent.startsWith("pi-bridge-sys-"));
-			const md = fs.readFileSync(path.join(root, agent, "agent.md"), "utf8");
-			assert.ok(md.includes(SYS2), "carrier body refreshed on re-arm");
-			assert.ok(!(h.seen.opts?.prompt ?? "").includes(SYS2));
+			// fresh conversation's prompt carries the CURRENT system prompt.
+			assert.equal(h.seen.opts?.conversationId, null, "next turn starts a fresh conversation");
+			const prompt = h.seen.opts?.prompt ?? "";
+			assert.ok(prompt.includes(SYSTEM_PROMPT_PREAMBLE), "the gate re-armed");
+			assert.ok(prompt.includes(SYS2), "the current system prompt ships on re-arm");
 		} finally {
 			fs.rmSync(h.dir, { recursive: true, force: true });
-			fs.rmSync(root, { recursive: true, force: true });
 		}
 	});
 });
@@ -236,9 +230,7 @@ test("failed turn on the same conversation: watermark is not advanced (backlog r
 	// record must keep the gate CLOSED (no second system prompt to a still-
 	// bound conversation). Under AGY_SYSTEM_PROMPT=off the gate is
 	// short-circuited at the config level and the assertion would be vacuous.
-	const root = fs.mkdtempSync(path.join(os.tmpdir(), "agy-wm-agents-"));
-	await withEnv({ AGY_DIGEST: "1", AGY_SYSTEM_PROMPT: "on", AGY_AGENTS_ROOT: root }, async () => {
-		resetSyspromptAgentForTests();
+	await withEnv({ AGY_DIGEST: "1", AGY_SYSTEM_PROMPT: "on" }, async () => {
 		const h = harness([
 			"conv-a",
 			{ conversationId: "conv-a", status: "ERROR", error: "boom" },
@@ -268,14 +260,11 @@ test("failed turn on the same conversation: watermark is not advanced (backlog r
 			assert.ok(prompt.includes("second"), "the missed turn is delivered as prompt");
 			assert.ok(prompt.endsWith("continue"));
 			// The record survived, so the gate stays closed: the conversation is
-			// still bound and must not receive a second system prompt. Staged
-			// delivery: the carrier keeps riding (profile stability) but the
-			// prompt line never carries the block.
-			assert.ok(!(prompt.includes(SYS)), "no inline system prompt");
-			assert.ok((h.seen.opts?.agent ?? "").startsWith("pi-bridge-sys-"));
+			// still bound and must not receive a second system prompt.
+			assert.ok(!(prompt.includes(SYS)), "no second inline system prompt");
+			assert.ok(!prompt.includes(SYSTEM_PROMPT_PREAMBLE));
 		} finally {
 			fs.rmSync(h.dir, { recursive: true, force: true });
-			fs.rmSync(root, { recursive: true, force: true });
 		}
 	});
 });

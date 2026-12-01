@@ -6,7 +6,7 @@
 //   2. The sync settle persists the zeroed record (lastMessageCount 0, sync
 //      snapshot, no digest watermark fields) and never emits digest events.
 //   3. Digest mode stays byte-identical: no AGY_HANDOFF means the digest
-//      flow, and stream-json never syncs even when the env asks for it.
+//      flow.
 //   4. The churn gate: a session latched digestFallback runs the digest flow
 //      again, and three consecutive warm-session rebuilds latch it.
 //
@@ -28,8 +28,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { ToolRoundTrips, createStreamSimple } from "../src/provider.js";
 import { SessionStore } from "../src/sessions.js";
-import type { StreamDriver, DriverTurnRequest } from "../src/driver.js";
-import type { DriverActivity, TurnHandle, TurnOutcome } from "../src/driver-types.js";
+import type { DriverActivity, DriverTurnRequest, TurnDriver, TurnHandle, TurnOutcome } from "../src/driver-types.js";
 
 const SYS = "You are pi. Follow AGENTS.md.";
 
@@ -46,8 +45,8 @@ const model: Model<Api> = {
 	id: "gemini-flash",
 	name: "Gemini 3.8 Flash",
 	api: "agy-bridge" as Api,
-	provider: "antigravity",
-	baseUrl: "agy-bridge://antigravity",
+	provider: "agy",
+	baseUrl: "agy-bridge://agy",
 	reasoning: false,
 	input: ["text"],
 	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -79,7 +78,7 @@ function ownTurn(text: string, ts = 2000): Message {
 		role: "assistant",
 		content: [{ type: "text", text }],
 		api: "agy-bridge" as never,
-		provider: "antigravity",
+		provider: "agy",
 		model: model.id,
 		usage: zeroUsage(),
 		stopReason: "stop",
@@ -97,7 +96,7 @@ interface TurnScript {
 	fireLoadFail?: boolean;
 }
 
-function makeFakeDriver(scripts: TurnScript[], requests: DriverTurnRequest[]): StreamDriver {
+function makeFakeDriver(scripts: TurnScript[], requests: DriverTurnRequest[]): TurnDriver {
 	let idx = 0;
 	const driver = {
 		get activeHandle() {
@@ -144,7 +143,7 @@ function makeFakeDriver(scripts: TurnScript[], requests: DriverTurnRequest[]): S
 			} satisfies TurnHandle as unknown as TurnHandle;
 		},
 	};
-	return driver as unknown as StreamDriver;
+	return driver as unknown as TurnDriver;
 }
 
 function withEnv(values: Record<string, string>, fn: () => Promise<void>): Promise<void> {
@@ -166,10 +165,9 @@ interface Harness {
 	logs: Array<{ event: string; data?: unknown; level?: string }>;
 	store: SessionStore;
 	dir: string;
-	engine: "acp" | "stream-json";
 }
 
-function harness(scripts: TurnScript[], engine: "acp" | "stream-json" = "acp"): Harness {
+function harness(scripts: TurnScript[]): Harness {
 	const requests: DriverTurnRequest[] = [];
 	const logs: Harness["logs"] = [];
 	const driver = makeFakeDriver(scripts, requests);
@@ -179,11 +177,10 @@ function harness(scripts: TurnScript[], engine: "acp" | "stream-json" = "acp"): 
 		entries: [{ id: model.id, full: "gemini-3.8-flash" }],
 		store,
 		driver,
-		...(engine === "acp" ? { acpDriver: driver, engine } : { engine }),
 		roundTrips: new ToolRoundTrips(driver),
 		log: (event, data, level) => logs.push({ event, data, level }),
 	});
-	const h: Harness = { requests, logs, store, dir, engine };
+	const h: Harness = { requests, logs, store, dir };
 	(h as Harness & { stream: unknown }).stream = streamSimple;
 	return h;
 }
@@ -276,19 +273,6 @@ test("digest mode stays the default and writes the digest watermark", async () =
 			// digest watermark counts it: [system, user] = 2
 			assert.equal(record.lastMessageCount, 2, "the digest watermark advances");
 			assert.equal(record.sync, undefined, "no sync snapshot on digest records");
-		} finally {
-			cleanup(h);
-		}
-	});
-});
-
-test("stream-json never syncs even when AGY_HANDOFF=sync", async () => {
-	await withEnv({ AGY_HANDOFF: "sync" }, async () => {
-		const h = harness([{ conversationId: "conv-1" }], "stream-json");
-		try {
-			await runTurn(h, [user("first task", 1)], SYS);
-			assert.ok(h.logs.some((l) => l.event === "digest"), "the digest flow ran");
-			assert.ok(!h.logs.some((l) => l.event === "sync-plan"), "sync stays off on stream-json");
 		} finally {
 			cleanup(h);
 		}

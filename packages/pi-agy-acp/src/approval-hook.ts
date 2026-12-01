@@ -95,7 +95,7 @@ export interface StageOptions {
  *  still soft-pass a timed-out hook, but a printed deny is honored (V2). */
 export function hookScriptSource(opts: { port: number; token: string; deadlineMs: number }): string {
 	return `#!/usr/bin/env node
-// Bridge approval hook (generated; do not edit). Polls the pi-antigravity-bridge.
+// Bridge approval hook (generated; do not edit). Polls the pi-agy-acp bridge.
 const PORT = ${opts.port};
 const TOKEN = ${JSON.stringify(opts.token)};
 const DEADLINE = Date.now() + ${opts.deadlineMs};

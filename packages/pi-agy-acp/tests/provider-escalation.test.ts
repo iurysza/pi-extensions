@@ -26,13 +26,13 @@ import {
 	type BridgeCallResultShape,
 } from "../src/provider.js";
 import { SessionStore } from "../src/sessions.js";
-import type { StreamDriver, DriverActivity, DriverTurnRequest } from "../src/driver.js";
+import type { TurnDriver, DriverActivity, DriverTurnRequest } from "../src/driver-types.js";
 
 const model: Model<Api> = {
 	id: "gemini-flash",
 	name: "Gemini 3.6 Flash (Medium)",
 	api: "agy-bridge" as Api,
-	provider: "antigravity",
+	provider: "agy",
 	baseUrl: "agy-bridge://antigravity",
 	reasoning: false,
 	input: ["text"],
@@ -89,7 +89,7 @@ function toolResultMessage(callId: string, text: string): Message {
 
 test("escalation: fast calls settle with the real result and never register a handle", async () => {
 	const d = new RecordingDriver();
-	const rt = new ToolRoundTrips(d as unknown as StreamDriver, undefined, { escalateAfterMs: 5_000 });
+	const rt = new ToolRoundTrips(d as unknown as TurnDriver, undefined, { escalateAfterMs: 5_000 });
 	const p = rt.onToolCall("c1", "read", {}, new AbortController().signal);
 	assert.equal(rt.resolve("c1", "file body", false), true);
 	const res = (await p) as BridgeCallResultShape;
@@ -101,7 +101,7 @@ test("escalation: fast calls settle with the real result and never register a ha
 
 test("escalation: slow calls settle with a sentinel, poll reports running then the result", async () => {
 	const d = new RecordingDriver();
-	const rt = new ToolRoundTrips(d as unknown as StreamDriver, undefined, { escalateAfterMs: ESC });
+	const rt = new ToolRoundTrips(d as unknown as TurnDriver, undefined, { escalateAfterMs: ESC });
 	const p = rt.onToolCall("c1", "AskClaude", {}, new AbortController().signal);
 	const res = await p;
 	assert.deepEqual(res, { escalated: true, callId: "c1", name: "AskClaude" });
@@ -145,7 +145,7 @@ test("escalation: delegation-shaped tools escalate later by default (issue #6)",
 
 test("escalation: per-call resolver gives delegation and ordinary tools different clocks", async () => {
 	const d = new RecordingDriver();
-	const rt = new ToolRoundTrips(d as unknown as StreamDriver, undefined, {
+	const rt = new ToolRoundTrips(d as unknown as TurnDriver, undefined, {
 		escalateAfterMs: (name) => (name === "subagent_run" ? 120 : 20),
 	});
 	const slow = rt.onToolCall("c1", "subagent_run", {}, new AbortController().signal);
@@ -161,7 +161,7 @@ test("escalation: per-call resolver gives delegation and ordinary tools differen
 
 test("escalation: escalateAfterMs 0 disables the early ack entirely", async () => {
 	const d = new RecordingDriver();
-	const rt = new ToolRoundTrips(d as unknown as StreamDriver, undefined, { escalateAfterMs: 0 });
+	const rt = new ToolRoundTrips(d as unknown as TurnDriver, undefined, { escalateAfterMs: 0 });
 	const p = rt.onToolCall("c1", "AskClaude", {}, new AbortController().signal);
 	rt.resolve("c1", "DONE", false);
 	const res = (await p) as BridgeCallResultShape;
@@ -171,7 +171,7 @@ test("escalation: escalateAfterMs 0 disables the early ack entirely", async () =
 
 test("escalation: aborted escalated calls report through poll AND keep the tombstone backstop", async () => {
 	const d = new RecordingDriver();
-	const rt = new ToolRoundTrips(d as unknown as StreamDriver, undefined, { escalateAfterMs: ESC });
+	const rt = new ToolRoundTrips(d as unknown as TurnDriver, undefined, { escalateAfterMs: ESC });
 	const ctrl = new AbortController();
 	const settled = rt
 		.onToolCall("c1", "exec_command", {}, ctrl.signal)
@@ -190,7 +190,7 @@ test("escalation: aborted escalated calls report through poll AND keep the tombs
 
 test("escalation: failAll spares escalated calls (turn end must not fake a failure)", async () => {
 	const d = new RecordingDriver();
-	const rt = new ToolRoundTrips(d as unknown as StreamDriver, undefined, { escalateAfterMs: ESC });
+	const rt = new ToolRoundTrips(d as unknown as TurnDriver, undefined, { escalateAfterMs: ESC });
 	const p = rt.onToolCall("c1", "AskClaude", {}, new AbortController().signal);
 	await p; // sentinel: escalated, pi tool still executing
 	// extensions/index.ts fires exactly this on EVERY turn end, OK turns
@@ -210,7 +210,7 @@ test("escalation: failAll spares escalated calls (turn end must not fake a failu
 
 test("escalation: a handed-off result delivers with a trailing user follow-up", async () => {
 	const d = new RecordingDriver();
-	const rt = new ToolRoundTrips(d as unknown as StreamDriver, undefined, { escalateAfterMs: ESC });
+	const rt = new ToolRoundTrips(d as unknown as TurnDriver, undefined, { escalateAfterMs: ESC });
 	const p = rt.onToolCall("call-1", "ask_user_question", {}, new AbortController().signal);
 	await p; // sentinel: escalated; the model ended its turn on the handoff instruction
 	for (let i = 0; i < 3; i++) rt.noteStillRunningPoll("call-1");
@@ -220,7 +220,7 @@ test("escalation: a handed-off result delivers with a trailing user follow-up", 
 	const streamSimple = createStreamSimple({
 		entries: [{ full: "gemini-3.6-flash", id: "gemini-flash" }],
 		store: new SessionStore(tmpStorePath()),
-		driver: d as unknown as StreamDriver,
+		driver: d as unknown as TurnDriver,
 		roundTrips: rt,
 	});
 	const context: TranscriptContext = normalizeContext({
@@ -248,7 +248,7 @@ test("escalation: a handed-off result delivers with a trailing user follow-up", 
 
 test("escalation: unpolled result with a dead agy turn is re-delivered as a late prompt", async () => {
 	const d = new RecordingDriver();
-	const rt = new ToolRoundTrips(d as unknown as StreamDriver, undefined, { escalateAfterMs: ESC });
+	const rt = new ToolRoundTrips(d as unknown as TurnDriver, undefined, { escalateAfterMs: ESC });
 	const p = rt.onToolCall("call-1", "ask_user_question", {}, new AbortController().signal);
 	await p; // sentinel: escalated; the model ended its turn instead of polling
 	// Turn end: the extension stamps live escalations with the conversation id
@@ -258,7 +258,7 @@ test("escalation: unpolled result with a dead agy turn is re-delivered as a late
 	const streamSimple = createStreamSimple({
 		entries: [{ full: "gemini-3.6-flash", id: "gemini-flash" }],
 		store: new SessionStore(tmpStorePath()),
-		driver: d as unknown as StreamDriver,
+		driver: d as unknown as TurnDriver,
 		roundTrips: rt,
 	});
 	const context: TranscriptContext = normalizeContext({
@@ -289,7 +289,7 @@ test("escalation: unpolled result with a dead agy turn is re-delivered as a late
 
 test("escalation: two stranded results in one pass redeliver in a single late prompt", async () => {
 	const d = new RecordingDriver();
-	const rt = new ToolRoundTrips(d as unknown as StreamDriver, undefined, { escalateAfterMs: ESC });
+	const rt = new ToolRoundTrips(d as unknown as TurnDriver, undefined, { escalateAfterMs: ESC });
 	await rt.onToolCall("c1", "ask_user_question", {}, new AbortController().signal);
 	await rt.onToolCall("c2", "git_commit", {}, new AbortController().signal);
 	rt.stampConversation("conv-m");
@@ -297,7 +297,7 @@ test("escalation: two stranded results in one pass redeliver in a single late pr
 	const streamSimple = createStreamSimple({
 		entries: [{ full: "gemini-3.6-flash", id: "gemini-flash" }],
 		store: new SessionStore(tmpStorePath()),
-		driver: d as unknown as StreamDriver,
+		driver: d as unknown as TurnDriver,
 		roundTrips: rt,
 	});
 	const context: TranscriptContext = normalizeContext({
@@ -321,7 +321,7 @@ test("escalation: two stranded results in one pass redeliver in a single late pr
 
 test("escalation: unbindable conversation settles quietly and releases the claims", async () => {
 	const d = new RecordingDriver();
-	const rt = new ToolRoundTrips(d as unknown as StreamDriver, undefined, { escalateAfterMs: ESC });
+	const rt = new ToolRoundTrips(d as unknown as TurnDriver, undefined, { escalateAfterMs: ESC });
 	// c1: stranded in an earlier pass (pending entry consumed by resolve).
 	await rt.onToolCall("c1", "ask_user_question", {}, new AbortController().signal);
 	rt.resolve("c1", "STRANDED ANSWER", false);
@@ -331,7 +331,7 @@ test("escalation: unbindable conversation settles quietly and releases the claim
 	const streamSimple = createStreamSimple({
 		entries: [{ full: "gemini-3.6-flash", id: "gemini-flash" }],
 		store: new SessionStore(tmpStorePath()),
-		driver: d as unknown as StreamDriver,
+		driver: d as unknown as TurnDriver,
 		roundTrips: rt,
 	});
 	const context: TranscriptContext = normalizeContext({
@@ -354,7 +354,7 @@ test("escalation: unbindable conversation settles quietly and releases the claim
 
 test("escalation: a strand from an earlier pass is swept on the next fresh pass", async () => {
 	const d = new RecordingDriver();
-	const rt = new ToolRoundTrips(d as unknown as StreamDriver, undefined, { escalateAfterMs: ESC });
+	const rt = new ToolRoundTrips(d as unknown as TurnDriver, undefined, { escalateAfterMs: ESC });
 	await rt.onToolCall("c1", "ask_user_question", {}, new AbortController().signal);
 	rt.resolve("c1", "STRANDED ANSWER", false);
 	// No tombstone, no pending id: only the registry sweep can find it.
@@ -364,7 +364,7 @@ test("escalation: a strand from an earlier pass is swept on the next fresh pass"
 	const streamSimple = createStreamSimple({
 		entries: [{ full: "gemini-3.6-flash", id: "gemini-flash" }],
 		store: new SessionStore(tmpStorePath()),
-		driver: d as unknown as StreamDriver,
+		driver: d as unknown as TurnDriver,
 		roundTrips: rt,
 	});
 	const context: TranscriptContext = normalizeContext({
@@ -385,14 +385,14 @@ test("escalation: a strand from an earlier pass is swept on the next fresh pass"
 test("escalation: a failed redelivery run releases its claims for the next pass", async () => {
 	const d = new RecordingDriver();
 	d.failRun = true;
-	const rt = new ToolRoundTrips(d as unknown as StreamDriver, undefined, { escalateAfterMs: ESC });
+	const rt = new ToolRoundTrips(d as unknown as TurnDriver, undefined, { escalateAfterMs: ESC });
 	await rt.onToolCall("c1", "ask_user_question", {}, new AbortController().signal);
 	rt.stampConversation("conv-x");
 
 	const streamSimple = createStreamSimple({
 		entries: [{ full: "gemini-3.6-flash", id: "gemini-flash" }],
 		store: new SessionStore(tmpStorePath()),
-		driver: d as unknown as StreamDriver,
+		driver: d as unknown as TurnDriver,
 		roundTrips: rt,
 	});
 	const context: TranscriptContext = normalizeContext({
@@ -413,7 +413,7 @@ test("escalation: a failed redelivery run releases its claims for the next pass"
 test("escalation: live turn that ends without polling redelivers after outcome", async () => {
 	const d = new RecordingDriver();
 	d.liveReentry = true;
-	const rt = new ToolRoundTrips(d as unknown as StreamDriver, undefined, { escalateAfterMs: ESC });
+	const rt = new ToolRoundTrips(d as unknown as TurnDriver, undefined, { escalateAfterMs: ESC });
 	const p = rt.onToolCall("c1", "ask_user_question", {}, new AbortController().signal);
 	await p; // escalated; the answer lands while the model is still mid-turn
 	rt.stampConversation("conv-b");
@@ -421,7 +421,7 @@ test("escalation: live turn that ends without polling redelivers after outcome",
 	const streamSimple = createStreamSimple({
 		entries: [{ full: "gemini-3.6-flash", id: "gemini-flash" }],
 		store: new SessionStore(tmpStorePath()),
-		driver: d as unknown as StreamDriver,
+		driver: d as unknown as TurnDriver,
 		roundTrips: rt,
 	});
 	const context: TranscriptContext = normalizeContext({
@@ -577,7 +577,7 @@ test("bridge images: collectToolResults extracts image blocks from parked tool r
 
 test("bridge images: fast (non-escalated) resolve emits image content ahead of text", async () => {
 	const d = new RecordingDriver();
-	const rt = new ToolRoundTrips(d as unknown as StreamDriver, undefined, { escalateAfterMs: 5_000 });
+	const rt = new ToolRoundTrips(d as unknown as TurnDriver, undefined, { escalateAfterMs: 5_000 });
 	const p = rt.onToolCall("c1", "read", {}, new AbortController().signal);
 	rt.resolve("c1", "Read image file [image/png]", false, [IMG]);
 	const res = (await p) as BridgeCallResultShape;
@@ -599,24 +599,18 @@ test("bridge images: escalated resolve carries images through poll and formatPol
 	assert.equal(res.content[1].text, "Read image file [image/png]");
 });
 
-// The engine gate lives at the runTurnDriver resolve call site, not in
+// The image forward lives at the runTurnDriver resolve call site, not in
 // ToolRoundTrips: drive a real continuation through createStreamSimple to
-// pin it. Deleting or inverting the ternary must turn these red.
-async function driveContinuation(engine: "stream-json" | "acp"): Promise<BridgeCallResultShape> {
-	// Two DISTINCT stubs: createStreamSimple labels the engine by object
-	// identity (selected === deps.acpDriver), so a shared instance would
-	// mislabel the stream-json run as acp.
-	const dStream = new RecordingDriver();
-	const dAcp = new RecordingDriver();
-	const rt = new ToolRoundTrips(dStream as unknown as StreamDriver, undefined, { escalateAfterMs: 5_000 });
+// pin it. Dropping the images at that call site must turn this red.
+async function driveContinuation(): Promise<BridgeCallResultShape> {
+	const d = new RecordingDriver();
+	const rt = new ToolRoundTrips(d as unknown as TurnDriver, undefined, { escalateAfterMs: 5_000 });
 	const p = rt.onToolCall("c1", "read", {}, new AbortController().signal);
 	const streamSimple = createStreamSimple({
 		entries: [{ full: "gemini-3.6-flash", id: "gemini-flash" }],
 		store: new SessionStore(tmpStorePath()),
-		driver: dStream as unknown as StreamDriver,
-		acpDriver: dAcp as unknown as StreamDriver,
+		driver: d as unknown as TurnDriver,
 		roundTrips: rt,
-		engine,
 	});
 	const context: TranscriptContext = normalizeContext({
 		systemPrompt: undefined,
@@ -630,16 +624,8 @@ async function driveContinuation(engine: "stream-json" | "acp"): Promise<BridgeC
 	return (await p) as BridgeCallResultShape;
 }
 
-test("bridge images: forwarded on stream-json (probe 2026-09-07: transport delivers pixels)", async () => {
-	const res = await driveContinuation("stream-json");
-	assert.deepEqual(res.content, [
-		{ type: "image", data: IMG.data, mimeType: IMG.mimeType },
-		{ type: "text", text: "Read image file [image/png]" },
-	]);
-});
-
-test("bridge images: engine gate forwards pixels on acp", async () => {
-	const res = await driveContinuation("acp");
+test("bridge images: a continuation forwards pixels to the parked bridge call", async () => {
+	const res = await driveContinuation();
 	assert.deepEqual(res.content, [
 		{ type: "image", data: IMG.data, mimeType: IMG.mimeType },
 		{ type: "text", text: "Read image file [image/png]" },

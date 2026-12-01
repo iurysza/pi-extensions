@@ -12,16 +12,44 @@
 // is a watch, not a fact), "idle" otherwise; when lsof is missing,
 // liveness is unknown and the dashboard says so instead of guessing.
 
-import { readdir, stat } from "node:fs/promises";
+import { open, readdir, stat } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import path from "node:path";
-import { readTranscriptTail } from "./parked-turn.js";
 
 const TASK_LOG_RE = /^task-(\d+)\.log$/;
 const MAX_TASKS = 128;
 const LSOFT_TIMEOUT_MS = 5_000;
 const LSOFT_CAP_BYTES = 1024 * 1024;
 export const TASK_TAIL_BYTES = 2 * 1024;
+
+/** Read at most `maxBytes` from the end of a file. Empty string on any
+ *  error (missing file, permission, ...) — the caller degrades to the old
+ *  stall-fail behavior. */
+export async function readTranscriptTail(filePath: string, maxBytes: number): Promise<string> {
+	let handle;
+	try {
+		handle = await open(filePath, "r");
+	} catch {
+		return "";
+	}
+	try {
+		const { size } = await handle.stat();
+		const start = Math.max(0, size - maxBytes);
+		const length = size - start;
+		const buffer = Buffer.alloc(length);
+		let read = 0;
+		while (read < length) {
+			const { bytesRead } = await handle.read(buffer, read, length - read, start + read);
+			if (bytesRead === 0) break;
+			read += bytesRead;
+		}
+		return buffer.subarray(0, read).toString("utf8");
+	} catch {
+		return "";
+	} finally {
+		await handle.close().catch(() => {});
+	}
+}
 
 export interface AgyTask {
 	id: number;

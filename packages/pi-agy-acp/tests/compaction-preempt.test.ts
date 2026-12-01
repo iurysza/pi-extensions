@@ -12,8 +12,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "vitest";
 import { ToolRoundTrips } from "../src/provider.js";
 import { COMPACTION_PREEMPT_CAUSE, preemptParkedTurnForCompaction } from "../src/compaction-preempt.js";
-import type { StreamDriver } from "../src/driver.js";
-import type { DriverActivity, TurnHandle, TurnOutcome } from "../src/driver-types.js";
+import type { DriverActivity, TurnDriver, TurnHandle, TurnOutcome } from "../src/driver-types.js";
 
 function okOutcome(conversationId: string | undefined, response = "ok"): TurnOutcome {
 	return {
@@ -28,7 +27,7 @@ function okOutcome(conversationId: string | undefined, response = "ok"): TurnOut
 }
 
 interface PreemptHarness {
-	driver: StreamDriver;
+	driver: TurnDriver;
 	rt: ToolRoundTrips;
 	closeCalls: Array<{ reason: string; cause?: string }>;
 	closeReleases: Array<() => void>;
@@ -85,7 +84,7 @@ function makeHarness(active: boolean): PreemptHarness {
 			}
 			await new Promise<void>((r) => closeReleases.push(r));
 		},
-	} as unknown as StreamDriver;
+	} as unknown as TurnDriver;
 	return { driver, rt: new ToolRoundTrips(driver, undefined, { escalateAfterMs: 1 }), closeCalls, closeReleases };
 }
 
@@ -208,7 +207,7 @@ describe("preemptParkedTurnForCompaction", () => {
 				onTurnEnd?.({ conversationId: "conv-old", status: "ERROR", response: "", error: "close failed", finished: true, aborted: false });
 				throw new Error("child kill failed");
 			},
-		} as unknown as StreamDriver;
+		} as unknown as TurnDriver;
 		const rt = new ToolRoundTrips(driver, undefined, { escalateAfterMs: 1 });
 		const parked = rt.onToolCall("park-1", "AskClaude", {}, new AbortController().signal).then(() => "resolved" as const, () => "rejected" as const);
 		const preempted = await preemptParkedTurnForCompaction(driver, rt, {

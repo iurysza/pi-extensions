@@ -20,9 +20,8 @@ import {
 	buildFullPrompt,
 	createStreamSimple,
 } from "../src/provider.js";
-import { resetSyspromptAgentForTests } from "../src/sysprompt-agent.js";
 import { SessionStore } from "../src/sessions.js";
-import type { StreamDriver, DriverTurnRequest } from "../src/driver.js";
+import type { DriverTurnRequest, TurnDriver } from "../src/driver-types.js";
 
 const SYS = "You are pi. Follow AGENTS.md.";
 
@@ -103,7 +102,7 @@ test("ACP direct-builtin sessions append the stall-guard note; other shapes do n
 	const iShared = out.indexOf(TOOL_PRIORITY_NOTE);
 	const iAcp = out.indexOf(ACP_TOOL_NOTE);
 	assert.ok(iAcp > iShared && iAcp < out.indexOf(SYSTEM_PROMPT_END));
-	// The fallback engines keep the byte-identical prompt of today.
+	// Sessions without direct builtins keep the prompt without the note.
 	assert.equal(buildFullPrompt(SYS, "", "hello").includes(ACP_TOOL_NOTE), false);
 	assert.equal(buildFullPrompt(SYS, "", "hello", { acpToolsDirect: false }).includes(ACP_TOOL_NOTE), false);
 });
@@ -130,7 +129,7 @@ test("ACP note gating probes bash activity, not just config (factory level)", as
 	type Probe = boolean | ((name: string) => boolean);
 	const mkHarness = (probe: Probe): Harness => {
 		const seen: { opts?: DriverTurnRequest } = {};
-		const driver: StreamDriver = {
+		const driver: TurnDriver = {
 			run: async (opts: DriverTurnRequest) => {
 				seen.opts = opts;
 				return {
@@ -146,15 +145,13 @@ test("ACP note gating probes bash activity, not just config (factory level)", as
 					pushExternal: () => {},
 				};
 			},
-		} as unknown as StreamDriver;
+		} as unknown as TurnDriver;
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-acp-note-"));
 		const streamSimple = createStreamSimple({
 			entries: [{ id: "gemini-flash", full: "gemini-3.6-flash" }],
 			store: new SessionStore(path.join(dir, "sessions.json")),
 			driver,
-			acpDriver: driver,
 			roundTrips: new ToolRoundTrips(driver),
-			engine: "acp",
 			hasActiveTool:
 				typeof probe === "function"
 					? probe
@@ -162,8 +159,7 @@ test("ACP note gating probes bash activity, not just config (factory level)", as
 		});
 		return { seen, streamSimple, dir };
 	};
-	await withEnv({ AGY_SYSTEM_PROMPT: "on", AGY_AGENT: undefined }, async () => {
-		resetSyspromptAgentForTests();
+	await withEnv({ AGY_SYSTEM_PROMPT: "on" }, async () => {
 		const on = mkHarness(true);
 		const off = mkHarness(false);
 		const stale = mkHarness(() => {
@@ -202,18 +198,17 @@ test("digest without system prompt keeps digest preamble + prompt", () => {
 
 // --- G10 gating (fresh-vs-bound conversation) --------------------------------
 // buildFullPrompt is pure; the DECISION lives in runTurnDriver
-// (config.systemPrompt && !existing?.conversationId). On stream-json the
-// delivery is a staged agent file via --agent, NOT prompt text: agy's
-// ~25KB single-line cap silently drops over-cap turns and poisons the
-// conversation (issue #2, probed 2026-09-30). Drive the real streamSimple
-// with a fake driver and assert on the actual request handed to driver.run.
+// (config.systemPrompt && !existing?.conversationId). On ACP the block rides
+// inline in the first prompt of a fresh conversation. Drive the real
+// streamSimple with a fake driver and assert on the actual request handed to
+// driver.run.
 
 const model: Model<Api> = {
 	id: "gemini-flash",
 	name: "Gemini 3.6 Flash (Medium)",
 	api: "agy-bridge" as Api,
-	provider: "antigravity",
-	baseUrl: "agy-bridge://antigravity",
+	provider: "agy",
+	baseUrl: "agy-bridge://agy",
 	reasoning: false,
 	input: ["text"],
 	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -238,7 +233,7 @@ type HarnessLogs = Array<{ event: string; data?: unknown; level?: string }>;
 
 function gateHarness(logs: HarnessLogs = []): Harness {
 	const seen: { opts?: DriverTurnRequest } = {};
-	const driver: StreamDriver = {
+	const driver: TurnDriver = {
 		run: async (opts: DriverTurnRequest) => {
 			seen.opts = opts;
 			return {
@@ -254,7 +249,7 @@ function gateHarness(logs: HarnessLogs = []): Harness {
 				pushExternal: () => {},
 			};
 		},
-	} as unknown as StreamDriver;
+	} as unknown as TurnDriver;
 	// One tmp dir = one stable session key (cwd-based) across both turns.
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-sysprompt-"));
 	const streamSimple = createStreamSimple({
@@ -291,111 +286,46 @@ function withEnv(values: Record<string, string | undefined>, fn: () => Promise<v
 	});
 }
 
-test("gate: fresh conversation stages the system prompt as an agent, not prompt text", async () => {
-	const root = fs.mkdtempSync(path.join(os.tmpdir(), "agy-gate-agents-"));
-	await withEnv({ AGY_SYSTEM_PROMPT: "on", AGY_AGENT: undefined, AGY_AGENTS_ROOT: root }, async () => {
-		resetSyspromptAgentForTests();
+test("gate: fresh conversation carries the system prompt block inline", async () => {
+	await withEnv({ AGY_SYSTEM_PROMPT: "on" }, async () => {
 		const h = gateHarness();
 		try {
 			await runTurn(h, "hello", SYS);
-			// The prompt line carries ONLY the user message: the block must not
-			// ride it (the cap drop is the bug being fixed).
-			assert.equal(h.seen.opts?.prompt, "hello");
-			const agent = h.seen.opts?.agent ?? "";
-			assert.ok(agent.startsWith("pi-bridge-sys-"), "carrier agent passed via --agent");
-			const md = fs.readFileSync(path.join(root, agent, "agent.md"), "utf8");
-			assert.ok(md.includes(SYS));
-			assert.ok(md.includes(TOOL_PRIORITY_NOTE));
+			const prompt = h.seen.opts?.prompt ?? "";
+			assert.ok(prompt.startsWith(SYSTEM_PROMPT_PREAMBLE), "the block leads the first prompt");
+			assert.ok(prompt.includes(SYS));
+			assert.ok(prompt.includes(TOOL_PRIORITY_NOTE));
+			assert.ok(prompt.endsWith(`${SYSTEM_PROMPT_END}\n\n---\n\nhello`), "the user message follows the block");
 		} finally {
 			fs.rmSync(h.dir, { recursive: true, force: true });
-			fs.rmSync(root, { recursive: true, force: true });
 		}
 	});
 });
 
-test("staged carrier logs the sysprompt-scrub telemetry (issue #30)", async () => {
-	const root = fs.mkdtempSync(path.join(os.tmpdir(), "agy-gate-agents-"));
-	await withEnv({ AGY_SYSTEM_PROMPT: "on", AGY_AGENT: undefined, AGY_AGENTS_ROOT: root }, async () => {
-		resetSyspromptAgentForTests();
-		const logs: HarnessLogs = [];
-		const h = gateHarness(logs);
-		try {
-			const sys = [
-				"You are a coding assistant running inside pi, a coding agent harness. Help users inspect files.",
-				"",
-				"- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md)",
-			].join("\n");
-			await runTurn(h, "hello", sys);
-			const agent = h.seen.opts?.agent ?? "";
-			assert.ok(agent.startsWith("pi-bridge-sys-"), "carrier agent passed via --agent");
-			// Separates "scrub ran, still 429" from "pi reworded upstream and
-			// the scrub no longer matches" when the backend rejects a carrier.
-			const ev = logs.find((l) => l.event === "sysprompt-scrub");
-			assert.ok(ev, "sysprompt-scrub telemetry event expected");
-			assert.deepEqual(ev.data, { opening: true, docsLine: true });
-			const md = fs.readFileSync(path.join(root, agent, "agent.md"), "utf8");
-			assert.equal(md.includes("running inside pi, a coding agent harness"), false);
-			assert.equal(md.includes("When asked about: extensions"), false);
-			assert.ok(md.includes("running inside the pi coding agent harness"));
-		} finally {
-			fs.rmSync(h.dir, { recursive: true, force: true });
-			fs.rmSync(root, { recursive: true, force: true });
-		}
-	});
-});
-
-test("gate: bound conversation keeps the carrier agent and never re-sends the block", async () => {
-	const root = fs.mkdtempSync(path.join(os.tmpdir(), "agy-gate-agents-"));
-	await withEnv({ AGY_SYSTEM_PROMPT: "on", AGY_AGENT: undefined, AGY_AGENTS_ROOT: root }, async () => {
-		resetSyspromptAgentForTests();
+test("gate: bound conversation never re-sends the block", async () => {
+	await withEnv({ AGY_SYSTEM_PROMPT: "on" }, async () => {
 		const h = gateHarness();
 		try {
 			await runTurn(h, "hello", SYS);
 			await runTurn(h, "turn two", SYS);
 			// Turn 1 bound conv-g10 via the outcome; turn 2 must ride agy's own
-			// history with the bare user message only. The agent name stays
-			// stable so the driver profile never drifts on "agent".
+			// history with the bare user message only.
+			assert.equal(h.seen.opts?.conversationId, "conv-g10");
 			assert.equal(h.seen.opts?.prompt, "turn two");
-			assert.ok((h.seen.opts?.agent ?? "").startsWith("pi-bridge-sys-"));
 		} finally {
 			fs.rmSync(h.dir, { recursive: true, force: true });
-			fs.rmSync(root, { recursive: true, force: true });
 		}
 	});
 });
 
-test("gate: systemPrompt off suppresses the block and the carrier agent", async () => {
-	const root = fs.mkdtempSync(path.join(os.tmpdir(), "agy-gate-agents-"));
-	await withEnv({ AGY_SYSTEM_PROMPT: "off", AGY_AGENT: undefined, AGY_AGENTS_ROOT: root }, async () => {
-		resetSyspromptAgentForTests();
+test("gate: systemPrompt off suppresses the block", async () => {
+	await withEnv({ AGY_SYSTEM_PROMPT: "off" }, async () => {
 		const h = gateHarness();
 		try {
 			await runTurn(h, "hello", SYS);
 			assert.equal(h.seen.opts?.prompt, "hello");
-			assert.equal(h.seen.opts?.agent, undefined);
 		} finally {
 			fs.rmSync(h.dir, { recursive: true, force: true });
-			fs.rmSync(root, { recursive: true, force: true });
-		}
-	});
-});
-
-test("gate: a user-configured agent wins; the block falls back inline (never clobber)", async () => {
-	const root = fs.mkdtempSync(path.join(os.tmpdir(), "agy-gate-agents-"));
-	await withEnv({ AGY_SYSTEM_PROMPT: "on", AGY_AGENT: "my-own-agent", AGY_AGENTS_ROOT: root }, async () => {
-		resetSyspromptAgentForTests();
-		const h = gateHarness();
-		try {
-			await runTurn(h, "hello", SYS);
-			assert.equal(h.seen.opts?.agent, "my-own-agent");
-			const prompt = h.seen.opts?.prompt ?? "";
-			assert.ok(prompt.startsWith(SYSTEM_PROMPT_PREAMBLE));
-			assert.ok(prompt.includes(SYS));
-			// Nothing staged: the user's agent directory stays untouched.
-			assert.equal(fs.readdirSync(root).length, 0);
-		} finally {
-			fs.rmSync(h.dir, { recursive: true, force: true });
-			fs.rmSync(root, { recursive: true, force: true });
 		}
 	});
 });

@@ -1,61 +1,85 @@
 {
-  "name": "@estebanforge/pi-antigravity-bridge",
-  "version": "1.17.2",
-  "description": "Gemini provider for Pi on the Antigravity ACP server (official Google ACP) or the stream-json agy CLI. Use antigravity/* models in Pi. Full /model picker support. Models runs Pi's tools. ToS safe to use.",
+  "name": "@iurysza/pi-agy-acp",
+  "version": "0.1.0",
+  "description": "Antigravity provider for Pi over the official `agy acp` server. Pick Gemini and Claude models (agy) in /model; Pi keeps running its own tools.",
   "keywords": [
     "pi-package",
     "pi-extension",
     "antigravity",
-    "antigravity-acp",
     "agy",
     "gemini",
-    "google",
-    "google-acp",
     "acp",
     "agent-client-protocol",
     "mcp",
-    "mcp-server",
-    "provider",
-    "streaming"
+    "provider"
   ],
   "license": "MIT",
   "author": {
-    "name": "EstebanForge",
-    "email": "esteban@attitude.cl",
-    "url": "https://actitud.xyz"
+    "name": "Iury Souza",
+    "url": "https://github.com/iurysza"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/EstebanForge/pi-extensions.git",
-    "directory": "packages/pi-antigravity-bridge"
+    "url": "git+https://github.com/iurysza/pi-extensions.git",
+    "directory": "packages/pi-agy-acp"
   },
+  "bugs": {
+    "url": "https://github.com/iurysza/pi-extensions/issues"
+  },
+  "homepage": "https://github.com/iurysza/pi-extensions/tree/main/packages/pi-agy-acp#readme",
   "publishConfig": {
     "access": "public"
   },
   "type": "module",
+  "engines": {
+    "node": ">=22.19.0"
+  },
   "files": [
-    "extensions",
     "src",
     "README.md",
     "CHANGELOG.md",
-    "LICENSE"
+    "LICENSE",
+    "NOTICE"
   ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
   "pi": {
     "extensions": [
-      "./extensions"
+      "./src/index.ts"
     ]
   },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2"
+  },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": "^1.5.1"
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*",
+    "typebox": "*"
   },
   "peerDependenciesMeta": {
+    "@earendil-works/pi-ai": {
+      "optional": true
+    },
     "@earendil-works/pi-coding-agent": {
+      "optional": true
+    },
+    "@earendil-works/pi-tui": {
+      "optional": true
+    },
+    "typebox": {
       "optional": true
     }
   },
-  "dependencies": {
-    "@estebanforge/pi-ask-shared": "^0.1.7",
-    "@estebanforge/pi-tui-dialogs": "^0.1.3",
-    "@modelcontextprotocol/sdk": "^1.31.0"
+  "devDependencies": {
+    "@earendil-works/pi-ai": "1.6.1",
+    "@earendil-works/pi-coding-agent": "1.6.1",
+    "@earendil-works/pi-tui": "1.6.1",
+    "@types/node": "26.6.11",
+    "typebox": "^1.4.7",
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.2"
   }
 }

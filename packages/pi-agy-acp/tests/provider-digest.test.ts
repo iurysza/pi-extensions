@@ -13,7 +13,6 @@ import {
 	buildContextDigest,
 	buildContextDigestResult,
 	compactionFingerprint,
-	digestMaxCharsForEngine,
 	findLastCompactionIdx,
 } from "../src/provider.js";
 
@@ -89,13 +88,13 @@ test("other-provider assistant turn since watermark is injected", () => {
 	assert.match(digest, /their analysis/);
 });
 
-test("own (antigravity) assistant turn is skipped to avoid double-counting", () => {
-	const msgs = [user("q"), asst("antigravity", "my prior answer"), user("q2")];
+test("own (agy) assistant turn is skipped to avoid double-counting", () => {
+	const msgs = [user("q"), asst("agy", "my prior answer"), user("q2")];
 	// watermark 1: agy already saw idx 0; idx 1 is its own response -> skipped,
 	// and the pre-watermark user msg is not re-injected either.
 	assert.equal(buildContextDigest(msgs, 1), "");
 	// watermark 0 (fresh session): the prior user msg is legit context agy never
-	// saw, so it IS injected, but the antigravity assistant turn never is.
+	// saw, so it IS injected, but the agy assistant turn never is.
 	const d0 = buildContextDigest(msgs, 0);
 	assert.match(d0, /\[earlier user message\]/);
 	assert.doesNotMatch(d0, /my prior answer/);
@@ -167,11 +166,11 @@ test("maxChars 0 disables the cap", () => {
 });
 
 test("ownProvider override changes which assistant turns are skipped", () => {
-	// pretend the bridge registered as "gemini" instead of "antigravity"
-	const digest = buildContextDigest([asst("antigravity", "now-foreign turn"), user("now")], 0, {
+	// pretend the bridge registered as "gemini" instead of "agy"
+	const digest = buildContextDigest([asst("agy", "now-foreign turn"), user("now")], 0, {
 		ownProvider: "gemini",
 	});
-	assert.match(digest, /\[assistant turn from antigravity\]/);
+	assert.match(digest, /\[assistant turn from agy\]/);
 });
 
 test("fresh conversation (bound: false) includes own turns and tool results", () => {
@@ -179,9 +178,9 @@ test("fresh conversation (bound: false) includes own turns and tool results", ()
 	// recreation recovery, and the mid-session model-switch handoff all open
 	// one, so own-provider turns must ship too - the bound-mode skip would
 	// otherwise deliver an empty digest and lose the whole pi side.
-	const msgs = [asst("antigravity", "prior answer"), toolResult("read", "file body"), user("now")];
+	const msgs = [asst("agy", "prior answer"), toolResult("read", "file body"), user("now")];
 	const fresh = buildContextDigest(msgs, 0, { bound: false });
-	assert.match(fresh, /\[assistant turn from antigravity\]/);
+	assert.match(fresh, /\[assistant turn from agy\]/);
 	assert.match(fresh, /prior answer/);
 	assert.match(fresh, /\[tool result: read\]/);
 	assert.match(fresh, /file body/);
@@ -224,8 +223,7 @@ test("a second compaction re-arms delivery and restarts the window (pi shape)", 
 });
 
 test("an oversized compaction summary is clamped to the digest budget", () => {
-	// A 30KB summary plus an 8000-char cap used to ship a 30KB digest; on
-	// stream-json that crosses the ~25KB silent-drop cap (issue #2). The
+	// A 30KB summary plus an 8000-char cap used to ship a 30KB digest. The
 	// summary must clamp to the cap, head-kept, with a truncation marker.
 	const big = compaction("S".repeat(30_000) + " tail gist");
 	const digest = buildContextDigest([big, user("now")], 0, { maxChars: 5000 });
@@ -312,21 +310,6 @@ test("compactionFingerprint is stable per content and separates summaries", () =
 	assert.notEqual(compactionFingerprint(a), compactionFingerprint(b));
 });
 
-test("digestMaxCharsForEngine: acp uncapped by the prompt, stream-json byte-budgeted", () => {
-	// 24k per the 120k-char embeddedContext probe (scripts/probe-acp-context.mjs,
-	// 2026-11-24): the transport accepted it and the model recalled needles at
-	// both block extremities exactly.
-	assert.equal(digestMaxCharsForEngine("acp", 90_000), 24_000);
-	assert.equal(digestMaxCharsForEngine("stream-json", 0), 8000);
-	// Budget from bytes: 25000 - 5000 - 4096 = 15904 -> capped at 8000.
-	assert.equal(digestMaxCharsForEngine("stream-json", 5000), 8000);
-	assert.equal(digestMaxCharsForEngine("stream-json", 20_000), 904);
-	// Exhausted or negative budget ships nothing (maxChars 0 means unbounded,
-	// so the sentinel must be null, never 0).
-	assert.equal(digestMaxCharsForEngine("stream-json", 21_000), null);
-	assert.equal(digestMaxCharsForEngine("stream-json", 25_000), null);
-});
-
 test("digest: the window can stop at an explicit end (trailing user run joins the prompt)", () => {
 	const msgs = [user("backlog question"), user("current prompt"), user("note")];
 	const digest = buildContextDigest(msgs, 0, { bound: false, end: 1 });
@@ -367,7 +350,7 @@ test("digest result: nothing fits reports deliveredFrom == windowEnd", () => {
 test("digest result: bound-mode skips do not move deliveredFrom", () => {
 	// own-provider turns render nothing in bound mode; deliveredFrom must
 	// still point at the oldest message whose content is in the digest.
-	const msgs = [user("alpha"), asst("antigravity", "own turn"), user("gamma")];
+	const msgs = [user("alpha"), asst("agy", "own turn"), user("gamma")];
 	const r = buildContextDigestResult(msgs, 0, { bound: true, maxChars: 8000 });
 	assert.equal(r.deliveredFrom, 0);
 });

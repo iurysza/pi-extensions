@@ -6,7 +6,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import factory from "../../extensions/index.js";
+import factory from "../../src/main.js";
 import type { AnyToolDefinition } from "../../src/approval-gate.js";
 import type { BridgeStreamSimple } from "../../src/runtime.js";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -14,7 +14,7 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 
 type Handler = (event: unknown, ctx: unknown) => void | Promise<void>;
 
-const AGY_ENV_KEYS = ["AGY_ENGINE", "AGY_APPROVALS", "AGY_APPROVALS_MODE", "AGY_BRIDGE_TOOLS"] as const;
+const AGY_ENV_KEYS = ["AGY_APPROVALS", "AGY_APPROVALS_MODE", "AGY_BRIDGE_TOOLS"] as const;
 const SCRATCH_ENV_KEYS = ["PI_CODING_AGENT_DIR", "HOME", "AGY_BIN"] as const;
 
 /** Minimal Antigravity model ref for driving the registered streamSimple. */
@@ -22,8 +22,8 @@ export const probeModel: Model<Api> = {
 	id: "gemini-flash",
 	name: "Gemini Flash",
 	api: "agy-bridge" as Api,
-	provider: "antigravity",
-	baseUrl: "agy-bridge://antigravity",
+	provider: "agy",
+	baseUrl: "agy-bridge://agy",
 	reasoning: false,
 	input: ["text"],
 	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -58,10 +58,10 @@ export async function startSession(
 	const agentDir = path.join(dir, "agent");
 	const home = path.join(dir, "home");
 	const workspace = path.join(dir, "workspace");
-	fs.mkdirSync(path.join(agentDir, "antigravity-bridge"), { recursive: true });
+	fs.mkdirSync(path.join(agentDir, "pi-agy-acp"), { recursive: true });
 	fs.mkdirSync(home);
 	fs.mkdirSync(workspace);
-	fs.writeFileSync(path.join(agentDir, "antigravity-bridge", "config.json"), JSON.stringify(config));
+	fs.writeFileSync(path.join(agentDir, "pi-agy-acp", "config.json"), JSON.stringify(config));
 	// Stub agy: model discovery and version probes fail fast instead of
 	// spawning the real CLI.
 	const agy = path.join(dir, "agy");

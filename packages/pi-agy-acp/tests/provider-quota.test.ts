@@ -16,14 +16,13 @@ import type { AssistantMessage, Api, Model, SimpleStreamOptions, TranscriptConte
 import { normalizeContext } from "@earendil-works/pi-ai";
 import { ToolRoundTrips, createStreamSimple } from "../src/provider.js";
 import { SessionStore } from "../src/sessions.js";
-import type { StreamDriver, DriverTurnRequest, TurnOutcome } from "../src/driver.js";
-import type { DriverActivity, TurnHandle } from "../src/driver-types.js";
+import type { DriverActivity, DriverTurnRequest, TurnDriver, TurnHandle, TurnOutcome } from "../src/driver-types.js";
 
 const model: Model<Api> = {
 	id: "gemini-flash",
 	name: "Gemini 3.6 Flash (Medium)",
 	api: "agy-bridge" as Api,
-	provider: "antigravity",
+	provider: "agy",
 	baseUrl: "agy-bridge://antigravity",
 	reasoning: false,
 	input: ["text"],
@@ -74,7 +73,7 @@ interface Harness {
 function harness(scripted: TurnScript[]): Harness {
 	let call = 0;
 	const seen: { opts?: DriverTurnRequest } = {};
-	const driver: StreamDriver = {
+	const driver: TurnDriver = {
 		run: async (opts: DriverTurnRequest) => {
 			seen.opts = opts;
 			const script = scripted[Math.min(call, scripted.length - 1)];
@@ -87,7 +86,7 @@ function harness(scripted: TurnScript[]): Harness {
 				pushExternal: () => {},
 			} satisfies TurnHandle as unknown as TurnHandle;
 		},
-	} as unknown as StreamDriver;
+	} as unknown as TurnDriver;
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-quota-"));
 	const store = new SessionStore(path.join(dir, "sessions.json"));
 	const streamSimple = createStreamSimple({

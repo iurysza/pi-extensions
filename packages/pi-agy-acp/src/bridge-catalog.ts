@@ -1,4 +1,4 @@
-import type { BridgeTools, Engine } from "./config.js";
+import type { BridgeTools } from "./config.js";
 import { POLL_TOOL_NAME } from "./provider.js";
 import { ACTIVATE_SKILL_TOOL_NAME } from "./skills.js";
 
@@ -18,8 +18,8 @@ const MAX_INFO_TOOLS_PER_CALL = 20;
 
 /** Pi's seven built-in default tools; only these stay always-loaded when active. */
 const PI_DEFAULT_TOOLS = new Set(["read", "bash", "edit", "write", "grep", "find", "ls"]);
-/** Pi 1.x builtin extensions whose tools run pi-side (the engine has no native
- *  twin), so they bridge on both engines through the proxied info/call pair. */
+/** Pi 1.x builtin extensions whose tools run pi-side (agy has no native
+ *  twin), so they bridge through the proxied info/call pair. */
 const PI_BUILTIN_MCP_PATHS = new Set(["builtin:mcp", "builtin:tool-search"]);
 
 function isBuiltinMcp(tool: BridgeToolInfo): boolean {
@@ -35,10 +35,8 @@ function isCoreBuiltin(tool: BridgeToolInfo): boolean {
 }
 
 const BRIDGE_INTERNAL_TOOLS = new Set([
+	// Delegation tool from another package: agy must not call itself back.
 	"AskAntigravity",
-	"antigravity",
-	"agy_web_search",
-	"agy_read_url",
 	POLL_TOOL_NAME,
 	ACTIVATE_SKILL_TOOL_NAME,
 	TOOL_INFO_TOOL_NAME,
@@ -62,14 +60,12 @@ export function serializeToolSchema(parameters?: object): object {
  * A stale tools/call must not bypass a disabled Pi tool. */
 export function bridgedPiTools(
 	all: BridgeToolInfo[], active: readonly string[], mode: BridgeTools, hidden: ReadonlySet<string>,
-	engine: Engine,
 ): BridgeToolInfo[] {
 	if (mode === "none") return [];
 	const enabled = new Set(active);
 	return all.filter((tool) =>
 		enabled.has(tool.name) && !hidden.has(tool.name) &&
-		// Never bridge the bridge's own tools. agy has native web tools, so
-		// our quota-burning one-shot wrappers must not tempt it through MCP.
+		// Never bridge the bridge's own tools.
 		!BRIDGE_INTERNAL_TOOLS.has(tool.name) &&
 		(mode === "codemode"
 			// Codemode mode: pi's builtin codemode tool is the one builtin that
@@ -79,16 +75,13 @@ export function bridgedPiTools(
 			? tool.name === "codemode" || !isCoreBuiltin(tool)
 			: mode === "mcp"
 				? /pi-mcp-adapter/.test(tool.sourceInfo?.source ?? "") || isBuiltinMcp(tool)
-				// ACP must declare pi's default builtins directly: its native tool
-				// calls execute agy-side (provider Gate C), so pi's tools would be
-				// unreachable pi-side and long commands would bypass the poll
-				// machinery entirely. Limited to the seven defaults: a builtin like
-				// codemode stays codemode-mode-only on both engines. stream-json
-				// keeps the DEFAULTS native too: its native commands also run
-				// agy-side (pi only re-executes read-only calls for card
-				// rendering). Builtin MCP/discovery tools are different: they run
-				// pi-side on both engines, so they bridge like any extension tool.
-				: !isCoreBuiltin(tool) || (engine === "acp" && PI_DEFAULT_TOOLS.has(tool.name))),
+				// agy's native tool calls execute agy-side (provider Gate C), so
+				// pi's tools would be unreachable pi-side and long commands would
+				// bypass the poll machinery entirely: declare pi's seven default
+				// builtins directly. Other core builtins (codemode, ...) stay
+				// codemode-mode-only. Builtin MCP/discovery tools run pi-side, so
+				// they bridge like any extension tool.
+				: !isCoreBuiltin(tool) || PI_DEFAULT_TOOLS.has(tool.name)),
 	);
 }
 

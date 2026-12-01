@@ -37,7 +37,7 @@ import { bridgeDir } from "./config.js";
  *  antigravity, so the tool's own guard refuses; advertising it is noise). */
 const SKIP_CIRCULAR = new Set(["AskAntigravity"]);
 
-const BRIDGE_MCP_KEY = "pi-antigravity-bridge";
+const BRIDGE_MCP_KEY = "pi-agy-acp";
 /** Shared-secret header every bridge request must carry. Exported: the ACP
  *  engine's mcpServers registration needs the same header name (the stream
  *  engine gets it via .agents/mcp_config.json; ACP gets it via headers[]). */
@@ -341,7 +341,7 @@ export async function startMcpServer(
 
 	const makeServer = (surface: McpBridgeDeps, signal: AbortSignal) => {
 		const s = new Server(
-			{ name: "pi-antigravity-bridge", version: "1.1.0" },
+			{ name: "pi-agy-acp", version: "0.1.0" },
 			{ capabilities: { tools: {} } },
 		);
 		s.setRequestHandler(ListToolsRequestSchema, () => listHandler(surface));

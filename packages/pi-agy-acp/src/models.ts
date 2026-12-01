@@ -1,5 +1,5 @@
 // Discover models from `agy models` and project them into pi's Model shape so
-// they appear in the /model picker as antigravity/<slug>.
+// they appear in the /model picker as agy/<slug>.
 //
 // agy prints TWO columns per line: "<slug>  <display label>". --model takes
 // ONLY the slug (col 1); the label is display-only. Verified live 2026-10:
@@ -48,8 +48,7 @@ export const AGY_EFFORT_ORDER: readonly AgyEffort[] = ["low", "medium", "high", 
 /** Map pi's thinking level onto one of the tiers `efforts` the base actually
  *  supports, clamping to the nearest available. agy rejects an effort tier a
  *  base doesn't list (e.g. medium on Pro), so we never emit one. Shared by the
- *  provider turns AND the AskAntigravity delegation tool (thinking/effort
- *  params): one vocabulary, one clamp. When pi sends no level we fall to the
+ *  provider turns: one vocabulary, one clamp. When pi sends no level we fall to the
  *  first available tier. */
 export function toAgyEffort(
 	reasoning: ThinkingLevel | undefined,
@@ -196,7 +195,7 @@ export async function spawnAgyModelsRaw(binary: string): Promise<string> {
 // --- catalog cache ----------------------------------------------------------
 //
 // `agy models` can take seconds (OAuth refresh, cold start) and its output
-// rarely changes. We persist it to <agentDir>/antigravity-bridge/models-
+// rarely changes. We persist it to <agentDir>/pi-agy-acp/models-
 // cache.json with a short TTL so reloads serve instantly and only re-spawn in
 // the background when stale. Only successful (non-empty) output is cached, so
 // a broken agy is never sticky.
@@ -362,27 +361,44 @@ function thinkingLevelMapFor(efforts: readonly AgyEffort[]): ThinkingLevelMap {
 	return map as ThinkingLevelMap;
 }
 
+/** "gemini-4-neon" -> "Gemini 4 Neon", "claude-opus-5-5" -> "Claude Opus 5.5",
+ *  "gemini-3.8-flash" -> "Gemini 3.8 Flash". Words are capitalized; runs of
+ *  bare numbers join with a dot (a version split by the slug's hyphens).
+ *  Unknown shapes still read fine: they just keep agy's tokens. */
+export function modelDisplayName(slug: string): string {
+	const tokens = slug.split("-").filter(Boolean);
+	const words: string[] = [];
+	for (const token of tokens) {
+		const prev = words[words.length - 1];
+		if (/^\d+$/.test(token) && prev !== undefined && /^\d+(\.\d+)*$/.test(prev)) {
+			words[words.length - 1] = `${prev}.${token}`;
+		} else {
+			words.push(token.charAt(0).toUpperCase() + token.slice(1));
+		}
+	}
+	return words.join(" ");
+}
+
 /** Project an agy entry to pi's Model shape. `input` advertises accepted
- *  inputs; both engines accept images (ACP native content blocks,
- *  stream-json staged files), so callers pass ["text", "image"] uniformly. */
+ *  inputs; ACP takes images as native content blocks, so callers pass
+ *  ["text", "image"]. */
 export function toPiModel(entry: AgyModelEntry, input: Array<"text" | "image"> = ["text"]): Model<Api> {
 	const effortDriven = !!entry.efforts && entry.efforts.length > 0;
 	return {
 		id: entry.id,
-		name: entry.full,
+		name: `${modelDisplayName(entry.full)} (agy)`,
 		api: "agy-bridge" as Api,
-		provider: "antigravity",
+		provider: "agy",
 		// baseUrl/apiKey are not used (streamSimple intercepts everything), but
 		// pi requires non-empty values. The "agy-bridge" api string is a custom
 		// sentinel that no built-in provider claims, so it can never collide.
-		baseUrl: "agy-bridge://antigravity",
+		baseUrl: "agy-bridge://agy",
 		// reasoning=true only for effort-driven bases => pi shows the toggle.
 		// Unverified families get no toggle: --effort support is unknown, so
 		// none is ever sent.
 		reasoning: effortDriven,
 		...(effortDriven ? { thinkingLevelMap: thinkingLevelMapFor(entry.efforts!) } : {}),
-		// Input advertising comes from the caller: both engines deliver
-		// user-attached images now.
+		// Input advertising comes from the caller.
 		input,
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 		// Gemini long context. agy doesn't expose the real per-model window in
@@ -397,9 +413,7 @@ export function toPiModel(entry: AgyModelEntry, input: Array<"text" | "image"> =
  *  can still select a model and get a clear runtime error instead of an empty
  *  list. Update these when agy ships new Gemini versions. */
 export const FALLBACK_MODELS: AgyModelEntry[] = [
-	// First entry = offline picker default; keep it aligned with the configured
-	// AskAntigravity default (config.ts) so the default stays resolvable when
-	// `agy models` fails.
+	// First entry = offline picker default.
 	{ full: "gemini-4-hydrogen", id: "gemini-4-hydrogen", efforts: ["low", "medium", "high"] },
 	{ full: "gemini-3.8-flash", id: "gemini-3-8-flash", efforts: ["low", "medium", "high"] },
 	{ full: "gemini-3.1-pro", id: "gemini-3-1-pro", efforts: ["low", "high"] },

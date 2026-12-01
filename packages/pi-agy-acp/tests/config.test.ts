@@ -1,4 +1,4 @@
-// Config tests: engine + bridgeTools knobs round-trip through load/save and
+// Config tests: bridgeTools and boolean knobs round-trip through load/save and
 // unrelated saves never clobber them (the merge regression class).
 
 import { test } from "vitest";
@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { configWarningsMessage, loadConfig, migrateStaleDigestDefault, saveConfig } from "../src/config.js";
+import { configWarningsMessage, loadConfig, saveConfig } from "../src/config.js";
 
 function tmpConfig(): string {
 	return path.join(fs.mkdtempSync(path.join(os.tmpdir(), "agy-cfg-")), "config.json");
@@ -16,8 +16,6 @@ function tmpConfig(): string {
  *  file-path tests must not inherit ambient env overrides (issue #23). */
 function withoutAgyEnvs(run: () => void): void {
 	const keys = [
-		"AGY_ASK_TOOL",
-		"AGY_WEB_TOOLS",
 		"AGY_DIGEST",
 		"AGY_SYSTEM_PROMPT",
 		"AGY_SKIP_PERMISSIONS",
@@ -25,7 +23,6 @@ function withoutAgyEnvs(run: () => void): void {
 		"AGY_ACP_SESSION_RETRY",
 		"AGY_TURN_TIMEOUT_MIN",
 		"AGY_INACTIVITY_TIMEOUT_MIN",
-		"AGY_DEFAULT_THINKING",
 		"AGY_HANDOFF",
 	] as const;
 	const prevs = keys.map((k) => [k, process.env[k]] as const);
@@ -116,17 +113,6 @@ test("config: invalid bridgeTools value falls back to the default surface", () =
 	}
 });
 
-test("config: askTool defaults on and round-trips through load/save", () => {
-	const p = tmpConfig();
-	try {
-		assert.equal(loadConfig(p).askTool, true);
-		saveConfig({ askTool: false }, p);
-		assert.equal(loadConfig(p).askTool, false);
-	} finally {
-		fs.rmSync(path.dirname(p), { recursive: true, force: true });
-	}
-});
-
 test("config: digest defaults on (self-gating) and round-trips through load/save", () => {
 	const p = tmpConfig();
 	try {
@@ -166,8 +152,6 @@ test("config: string booleans parse per the /agy vocabulary (issue #23)", () => 
 			fs.writeFileSync(
 				p,
 				JSON.stringify({
-					askTool: "off",
-					webTools: "on",
 					digest: "false",
 					systemPrompt: "0",
 					skipPermissions: "false",
@@ -176,8 +160,6 @@ test("config: string booleans parse per the /agy vocabulary (issue #23)", () => 
 				}),
 			);
 			const c = loadConfig(p);
-			assert.equal(c.askTool, false);
-			assert.equal(c.webTools, true);
 			assert.equal(c.digest, false);
 			assert.equal(c.systemPrompt, false);
 			assert.equal(c.skipPermissions, false);
@@ -194,25 +176,23 @@ test("config: boolean junk falls back to the per-key default with a parse warnin
 	const p = tmpConfig();
 	try {
 		withoutAgyEnvs(() => {
-			// Per-key defaults: skipPermissions true, askTool true, webTools false,
-			// digest true, systemPrompt true.
+			// Per-key defaults: skipPermissions true, digest true, systemPrompt true.
 			const cases: Array<[string, unknown, boolean]> = [
 				["skipPermissions", "maybe", true],
-				["askTool", 7, true],
-				["webTools", "disabled", false],
+				["digest", 7, true],
 				["digest", "", true],
 				["systemPrompt", [], true],
 			];
 			for (const [key, junk, expectedDefault] of cases) {
 				fs.writeFileSync(p, JSON.stringify({ [key]: junk }));
 				const c = loadConfig(p);
-				assert.equal(c[key as "askTool"], expectedDefault, `${key} must fall back to its default`);
+				assert.equal(c[key as "digest"], expectedDefault, `${key} must fall back to its default`);
 				assert.ok(c.parseWarnings?.some((w) => w.includes(key)), `${key} junk must warn`);
 			}
 			// null is absent-like: falls back silently, no warning.
-			fs.writeFileSync(p, JSON.stringify({ askTool: null }));
+			fs.writeFileSync(p, JSON.stringify({ digest: null }));
 			const c = loadConfig(p);
-			assert.equal(c.askTool, true);
+			assert.equal(c.digest, true);
 			assert.equal(c.parseWarnings, undefined);
 		});
 	} finally {
@@ -244,14 +224,14 @@ test("config: parse warnings stay in memory and user values stay untouched on di
 	const p = tmpConfig();
 	try {
 		withoutAgyEnvs(() => {
-			fs.writeFileSync(p, JSON.stringify({ askTool: "junk" }));
+			fs.writeFileSync(p, JSON.stringify({ digest: "junk" }));
 			const c = loadConfig(p);
 			assert.equal(c.parseWarnings?.length, 1);
 			// An unrelated toggle must not rewrite the user's hand-edited value
 			// and must never persist the in-memory warnings field.
 			saveConfig({ mode: "plan" }, p);
 			const onDisk = JSON.parse(fs.readFileSync(p, "utf8"));
-			assert.equal(onDisk.askTool, "junk");
+			assert.equal(onDisk.digest, "junk");
 			assert.equal("parseWarnings" in onDisk, false);
 		});
 	} finally {
@@ -266,20 +246,14 @@ test("config: non-string enum values fall back instead of throwing (issue #23 re
 			fs.writeFileSync(
 				p,
 				JSON.stringify({
-					defaultThinking: 5,
 					bridgeTools: true,
 					approvals: { gateMode: 1, mode: 2 },
-					agent: 3,
-					engine: 7,
 				}),
 			);
 			const c = loadConfig(p);
-			assert.equal(c.defaultThinking, "medium");
 			assert.equal(c.bridgeTools, "all");
 			assert.equal(c.approvals.gateMode, "auto");
 			assert.equal(c.approvals.mode, "ask");
-			assert.equal(c.agent, undefined);
-			assert.equal(c.engine, "acp");
 		});
 	} finally {
 		fs.rmSync(path.dirname(p), { recursive: true, force: true });
@@ -401,19 +375,17 @@ test("config: string booleans take the /agy vocabulary, JSON numbers 0/1 count (
 	const p = tmpConfig();
 	try {
 		withoutAgyEnvs(() => {
-			fs.writeFileSync(p, JSON.stringify({ skipPermissions: "off", askTool: "false", webTools: "1", digest: "on", systemPrompt: "0" }));
+			fs.writeFileSync(p, JSON.stringify({ skipPermissions: "off", digest: "on", systemPrompt: "0" }));
 			const c = loadConfig(p);
 			assert.equal(c.skipPermissions, false);
-			assert.equal(c.askTool, false);
-			assert.equal(c.webTools, true);
 			assert.equal(c.digest, true);
 			assert.equal(c.systemPrompt, false);
 			assert.equal(c.parseWarnings, undefined);
 
-			fs.writeFileSync(p, JSON.stringify({ skipPermissions: 0, askTool: 1 }));
+			fs.writeFileSync(p, JSON.stringify({ skipPermissions: 0, digest: 1 }));
 			const n = loadConfig(p);
 			assert.equal(n.skipPermissions, false);
-			assert.equal(n.askTool, true);
+			assert.equal(n.digest, true);
 			assert.equal(n.parseWarnings, undefined);
 
 			fs.writeFileSync(p, JSON.stringify({ skipPermissions: 2 }));
@@ -445,7 +417,7 @@ test("config: env override suppresses the file warning (file value never parsed)
 test("config: a hand-carried parseWarnings key never persists through saveConfig", () => {
 	const p = tmpConfig();
 	try {
-		fs.writeFileSync(p, JSON.stringify({ parseWarnings: ["junk"], engine: "acp" }));
+		fs.writeFileSync(p, JSON.stringify({ parseWarnings: ["junk"], mode: "plan" }));
 		withoutAgyEnvs(() => saveConfig({ inactivityTimeoutMin: 9 }, p));
 		const raw = JSON.parse(fs.readFileSync(p, "utf8")) as Record<string, unknown>;
 		assert.ok(!("parseWarnings" in raw), "computed warnings must not round-trip to disk");
@@ -560,100 +532,6 @@ test("config: a fresh install under a symlinked parent dir stays linked", () => 
 		assert.equal(fs.lstatSync(path.join(realDir, "config.json")).isFile(), true, "the file landed inside the real dir");
 	} finally {
 		fs.rmSync(dir, { recursive: true, force: true });
-	}
-});
-
-test("config: stale digest:false migrates once to the ON default (issue #25)", () => {
-	const p = tmpConfig();
-	try {
-		fs.writeFileSync(p, JSON.stringify({ digest: false }));
-		let result: { migrated: boolean };
-		withoutAgyEnvs(() => {
-			result = migrateStaleDigestDefault(p);
-		});
-		assert.equal(result!.migrated, true, "the stale default must migrate");
-		const file = JSON.parse(fs.readFileSync(p, "utf8")) as { digest?: boolean; digestMigrated?: boolean };
-		assert.equal(file.digest, true, "digest flips to the shipped default");
-		assert.equal(file.digestMigrated, true, "the marker persists so the flip happens once");
-		assert.equal(loadConfig(p).digest, true);
-	} finally {
-		fs.rmSync(path.dirname(p), { recursive: true, force: true });
-	}
-});
-
-test("config: the migration marker keeps a deliberate digest off (issue #25)", () => {
-	const p = tmpConfig();
-	try {
-		fs.writeFileSync(p, JSON.stringify({ digest: false, digestMigrated: true }));
-		let result: { migrated: boolean };
-		withoutAgyEnvs(() => {
-			result = migrateStaleDigestDefault(p);
-		});
-		assert.equal(result!.migrated, false);
-		const file = JSON.parse(fs.readFileSync(p, "utf8")) as { digest?: boolean };
-		assert.equal(file.digest, false, "an explicit post-migration off must survive");
-	} finally {
-		fs.rmSync(path.dirname(p), { recursive: true, force: true });
-	}
-});
-
-test("config: AGY_DIGEST env suppresses the migration entirely (issue #25)", () => {
-	const p = tmpConfig();
-	try {
-		fs.writeFileSync(p, JSON.stringify({ digest: false }));
-		const prev = process.env.AGY_DIGEST;
-		process.env.AGY_DIGEST = "1";
-		try {
-			assert.equal(migrateStaleDigestDefault(p).migrated, false);
-		} finally {
-			if (prev === undefined) delete process.env.AGY_DIGEST;
-			else process.env.AGY_DIGEST = prev;
-		}
-		const file = JSON.parse(fs.readFileSync(p, "utf8")) as { digest?: boolean };
-		assert.equal(file.digest, false, "env owns the knob; the file stays untouched");
-	} finally {
-		fs.rmSync(path.dirname(p), { recursive: true, force: true });
-	}
-});
-
-test("config: digest absent or true never triggers the migration (issue #25)", () => {
-	const p = tmpConfig();
-	const p2 = tmpConfig();
-	try {
-		fs.writeFileSync(p, JSON.stringify({}));
-		fs.writeFileSync(p2, JSON.stringify({ digest: true }));
-		withoutAgyEnvs(() => {
-			assert.equal(migrateStaleDigestDefault(p).migrated, false);
-			assert.equal(migrateStaleDigestDefault(p2).migrated, false);
-		});
-		assert.equal(fs.readFileSync(p, "utf8").includes("digestMigrated"), false, "no marker written for clean files");
-	} finally {
-		fs.rmSync(path.dirname(p), { recursive: true, force: true });
-		fs.rmSync(path.dirname(p2), { recursive: true, force: true });
-	}
-});
-
-test("config: defaultThinking accepts the native xhigh tier from env and file", () => {
-	const p = tmpConfig();
-	try {
-		withoutAgyEnvs(() => {
-			fs.writeFileSync(p, JSON.stringify({ defaultThinking: "xhigh" }));
-			const c = loadConfig(p);
-			assert.equal(c.defaultThinking, "xhigh");
-		});
-		withoutAgyEnvs(() => {
-			process.env.AGY_DEFAULT_THINKING = "xhigh";
-			const c = loadConfig(p);
-			assert.equal(c.defaultThinking, "xhigh");
-			delete process.env.AGY_DEFAULT_THINKING;
-		});
-		withoutAgyEnvs(() => {
-			fs.writeFileSync(p, JSON.stringify({ defaultThinking: "ultra" }));
-			const c = loadConfig(p);
-			assert.equal(c.defaultThinking, "medium");
-		});
-	} finally {
-		fs.rmSync(p, { force: true });
 	}
 });
 

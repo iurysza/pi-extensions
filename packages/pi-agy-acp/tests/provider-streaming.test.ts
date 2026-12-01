@@ -5,8 +5,7 @@
 // for fixed-thinking models. toAgyEffort itself is pinned by a pure unit test.
 //
 // The legacy provider event-mapping tests (close-on-switch, tool labels,
-// empty turn) died with the legacy-sqlite engine; the stream-json path is
-// covered by tests/stream-roundtrip.test.ts.
+// empty turn) died with the legacy-sqlite engine.
 //
 // Run: npm test
 
@@ -24,11 +23,11 @@ import {
 	type SimpleStreamOptions,
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
-import { ToolRoundTrips, WrapperReplay, consumeActivity, createStreamSimple, sessionKey, type NativeDisplayEvent } from "../src/provider.js";
+import { ToolRoundTrips, consumeActivity, createStreamSimple, sessionKey, type NativeDisplayEvent } from "../src/provider.js";
 import { toAgyEffort } from "../src/models.js";
 import { TurnDiffContext } from "../src/diff-render.js";
 import { SessionStore } from "../src/sessions.js";
-import type { StreamDriver, DriverTurnRequest } from "../src/driver.js";
+import type { TurnDriver, DriverTurnRequest } from "../src/driver-types.js";
 
 // The provider reads the bridge config through loadConfig(), whose default
 // path follows pi's agent dir (PI_CODING_AGENT_DIR). A user's live bridge
@@ -48,7 +47,7 @@ const model: Model<Api> = {
 	id: "gemini-flash",
 	name: "Gemini 3.6 Flash (Medium)",
 	api: "agy-bridge" as Api,
-	provider: "antigravity",
+	provider: "agy",
 	baseUrl: "agy-bridge://antigravity",
 	reasoning: false,
 	input: ["text"],
@@ -73,7 +72,7 @@ function tmpStorePath(): string {
  *  activities and settles OK. A conversationId makes the OK settle bind the
  *  session record (production outcomes carry it), enabling multi-turn tests
  *  through one store. */
-function capturingDriver(seen: { opts?: DriverTurnRequest }, conversationId?: string): StreamDriver {
+function capturingDriver(seen: { opts?: DriverTurnRequest }, conversationId?: string): TurnDriver {
 	return {
 		run: async (opts: DriverTurnRequest) => {
 			seen.opts = opts;
@@ -90,7 +89,7 @@ function capturingDriver(seen: { opts?: DriverTurnRequest }, conversationId?: st
 				pushExternal: () => {},
 			};
 		},
-	} as unknown as StreamDriver;
+	} as unknown as TurnDriver;
 }
 
 /** Run one scripted turn through streamSimple; returns the captured turn
@@ -160,13 +159,9 @@ test("streamSimple forwards image blocks from the user message to the driver", a
 		{ cwd: process.cwd() } as unknown as SimpleStreamOptions,
 	);
 	for await (const ev of stream) void ev;
-	// Text rides as the prompt (with the staged-file note appended on the
-	// stream-json engine, whose turn input is text-only); images still ride
-	// separately (the stream driver ignores them, the ACP driver forwards
-	// them as typed content blocks).
-	assert.match(seen.opts?.prompt ?? "", /^What is this\?/);
-	assert.match(seen.opts?.prompt ?? "", /pi-bridge-img-.*image-1\.png/s);
-	assert.match(seen.opts?.prompt ?? "", /pi read tool/i);
+	// Text rides as the prompt; images ride separately and the ACP driver
+	// forwards them as typed content blocks (no staged-file note).
+	assert.equal(seen.opts?.prompt, "What is this?");
 	assert.deepEqual(seen.opts?.images, [{ data: "aGVsbG8=", mimeType: "image/png" }]);
 });
 
@@ -227,8 +222,7 @@ function digestContext(): TranscriptContext {
 	});
 }
 
-test("streamSimple: acp engine ships the digest as a contextBlock, not inline", async () => {
-	process.env.AGY_ENGINE = "acp";
+test("streamSimple: the digest ships as a contextBlock, not inline", async () => {
 	process.env.AGY_DIGEST = "1";
 	try {
 		const seen: { opts?: DriverTurnRequest } = {};
@@ -237,7 +231,6 @@ test("streamSimple: acp engine ships the digest as a contextBlock, not inline", 
 			entries: [{ full: "gemini-3.6-flash", id: "gemini-flash", efforts: ["low", "medium", "high"] }],
 			store: new SessionStore(tmpStorePath()),
 			driver,
-			acpDriver: driver,
 			roundTrips: new ToolRoundTrips(driver),
 		});
 		const stream = streamSimple(
@@ -256,42 +249,52 @@ test("streamSimple: acp engine ships the digest as a contextBlock, not inline", 
 		// ...and stays out of the prompt text (no inline preamble).
 		assert.equal(seen.opts.prompt, "current");
 	} finally {
-		delete process.env.AGY_ENGINE;
 		delete process.env.AGY_DIGEST;
 	}
 });
 
-test("streamSimple: stream-json engine keeps the digest inline in the prompt", async () => {
-	process.env.AGY_ENGINE = "stream-json";
+test("streamSimple: the digest block is capped at 24k chars, newest kept", async () => {
+	// 24k per the 120k-char embeddedContext probe (scripts/probe-acp-context.mjs,
+	// 2026-11-24): the transport accepted it and the model recalled needles at
+	// both block extremities exactly. 40 foreign turns of ~1000 chars overflow it.
 	process.env.AGY_DIGEST = "1";
 	try {
-		// Two distinct drivers: production wiring never shares one instance
-		// between the driver and acpDriver roles, and the engine heuristic
-		// keys off object identity.
 		const seen: { opts?: DriverTurnRequest } = {};
-		const streamSeen: { opts?: DriverTurnRequest } = {};
-		const streamDriver = capturingDriver(streamSeen);
-		const acpSeen: { opts?: DriverTurnRequest } = {};
-		const acpOnlyDriver = capturingDriver(acpSeen);
+		const driver = capturingDriver(seen);
 		const streamSimple = createStreamSimple({
 			entries: [{ full: "gemini-3.6-flash", id: "gemini-flash", efforts: ["low", "medium", "high"] }],
 			store: new SessionStore(tmpStorePath()),
-			driver: streamDriver,
-			acpDriver: acpOnlyDriver,
-			roundTrips: new ToolRoundTrips(streamDriver),
+			driver,
+			roundTrips: new ToolRoundTrips(driver),
 		});
+		const msgs: unknown[] = [];
+		for (let i = 0; i < 40; i++) {
+			msgs.push({
+				role: "assistant",
+				provider: "claude",
+				content: [{ type: "text", text: `turn-${i}-` + "z".repeat(1000) }],
+				timestamp: Date.now(),
+				model: "claude-sonnet-4-6",
+				usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+				stopReason: "stop",
+				api: "anthropic-messages",
+			});
+		}
+		msgs.push({ role: "user", content: "current", timestamp: Date.now() });
 		const stream = streamSimple(
 			{ ...model, id: "gemini-flash" },
-			digestContext(),
+			normalizeContext({ systemPrompt: undefined, messages: msgs } as never),
 			{ cwd: process.cwd() } as unknown as SimpleStreamOptions,
 		);
 		for await (const ev of stream) void ev;
-		assert.match(streamSeen.opts?.prompt ?? "", /context from the broader pi session/);
-		assert.match(streamSeen.opts?.prompt ?? "", /claude says hi/);
-		assert.equal(streamSeen.opts?.contextBlock, undefined);
-		assert.equal(acpSeen.opts, undefined, "acp driver must not run");
+		const text = seen.opts?.contextBlock?.text ?? "";
+		const body = text.slice(text.indexOf("[truncated]"));
+		assert.ok(text.includes("[truncated]"), "the over-cap digest marks its cut");
+		assert.ok(body.length <= 24_000, `digest body ${body.length} exceeds the 24k cap`);
+		assert.ok(body.length > 20_000, `digest body ${body.length} is far under the 24k cap`);
+		assert.ok(text.includes("turn-39-"), "the newest turn survives");
+		assert.ok(!text.includes("turn-0-"), "the oldest turn is cut first");
 	} finally {
-		delete process.env.AGY_ENGINE;
 		delete process.env.AGY_DIGEST;
 	}
 });
@@ -307,7 +310,7 @@ function msgContext(msgs: unknown[]): TranscriptContext {
 function antigravityAsst(text: string, timestamp: number): unknown {
 	return {
 		role: "assistant",
-		provider: "antigravity",
+		provider: "agy",
 		content: [{ type: "text", text }],
 		timestamp,
 		model: "gemini-flash",
@@ -324,16 +327,14 @@ function antigravityAsst(text: string, timestamp: number): unknown {
 	};
 }
 
-/** One streamSimple wired on the default (acp) engine: a single capturing
- *  driver doubles as the acp driver (the engine heuristic keys off object
- *  identity). Optional conversationId binds session records across turns. */
+/** One streamSimple wired on a capturing driver. Optional conversationId
+ *  binds session records across turns. */
 function defaultEngineStreamSimple(store: SessionStore, seen: { opts?: DriverTurnRequest }, conversationId?: string) {
 	const driver = capturingDriver(seen, conversationId);
 	const streamSimple = createStreamSimple({
 		entries: [{ full: "gemini-3.6-flash", id: "gemini-flash", efforts: ["low", "medium", "high"] }],
 		store,
 		driver,
-		acpDriver: driver,
 		roundTrips: new ToolRoundTrips(driver),
 	});
 	return (ctx: TranscriptContext) =>
@@ -430,13 +431,13 @@ test("streamSimple omits effort for a fixed (non-effort) model", async () => {
 	assert.equal(opts?.effort, undefined);
 });
 
-test("Gate C: consumeActivity parks for native-tools on stream-json engine", () => {
+test("Gate C: consumeActivity never parks a native ACP tool step", () => {
 	const stream = createAssistantMessageEventStream();
 	const partial: AssistantMessage = {
 		role: "assistant",
 		content: [],
 		api: "agy-bridge" as Api,
-		provider: "antigravity",
+		provider: "agy",
 		model: "gemini-flash",
 		usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
 		stopReason: "stop",
@@ -446,7 +447,6 @@ test("Gate C: consumeActivity parks for native-tools on stream-json engine", () 
 	const diffCtx = new TurnDiffContext({ toplevel: () => null, showHead: () => null });
 	const driver = capturingDriver({});
 	const roundTrips = new ToolRoundTrips(driver);
-	const replay = new WrapperReplay();
 
 	const res = consumeActivity(
 		stream,
@@ -454,37 +454,7 @@ test("Gate C: consumeActivity parks for native-tools on stream-json engine", () 
 		{ type: "tool_done", name: "view_file", args: { path: "/test.ts" } },
 		diffCtx,
 		process.cwd(),
-		{ replay, roundTrips, nativeActive: () => true, engine: "stream-json" },
-	);
-	assert.equal(res, "parked");
-	assert.equal(partial.stopReason, "toolUse");
-});
-
-test("Gate C: consumeActivity skips native re-exec and wrapper replay on ACP engine", () => {
-	const stream = createAssistantMessageEventStream();
-	const partial: AssistantMessage = {
-		role: "assistant",
-		content: [],
-		api: "agy-bridge" as Api,
-		provider: "antigravity",
-		model: "gemini-flash",
-		usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-		stopReason: "stop",
-		timestamp: Date.now(),
-	};
-	const blocks = { partial, textIdx: null, thinkingIdx: null, started: false };
-	const diffCtx = new TurnDiffContext({ toplevel: () => null, showHead: () => null });
-	const driver = capturingDriver({});
-	const roundTrips = new ToolRoundTrips(driver);
-	const replay = new WrapperReplay();
-
-	const res = consumeActivity(
-		stream,
-		blocks,
-		{ type: "tool_done", name: "view_file", args: { path: "/test.ts" } },
-		diffCtx,
-		process.cwd(),
-		{ replay, roundTrips, nativeActive: () => true, engine: "acp" },
+		{ roundTrips },
 	);
 	assert.equal(res, "continue");
 	assert.equal(partial.stopReason, "stop");
@@ -497,7 +467,7 @@ test("ACP native events carry read paths and search queries (#32)", () => {
 			role: "assistant",
 			content: [],
 			api: "agy-bridge" as Api,
-			provider: "antigravity",
+			provider: "agy",
 			model: "gemini-flash",
 			usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
 			stopReason: "stop",
@@ -510,7 +480,6 @@ test("ACP native events carry read paths and search queries (#32)", () => {
 		const diffCtx = new TurnDiffContext({ toplevel: () => null, showHead: () => null });
 		consumeActivity(createAssistantMessageEventStream(), makeBlocks(), activity, diffCtx, process.cwd(), {
 			onNativeEvent: (e) => events.push(e),
-			engine: "acp",
 		});
 	};
 	run({ type: "tool_done", name: "read_file", args: { path: "/w/src/a.ts" }, output: "file body" });
@@ -546,7 +515,7 @@ test("streamSimple: legacy records without a boundary fingerprint keep their wat
 		// fields.
 		const seen: { opts?: DriverTurnRequest } = {};
 		const store = new SessionStore(tmpStorePath());
-		store.set(sessionKey(undefined, process.cwd(), "acp"), {
+		store.set(sessionKey(undefined, process.cwd()), {
 			conversationId: "conv-legacy",
 			lastStepIdx: -1,
 			lastMessageCount: 2,
@@ -562,105 +531,7 @@ test("streamSimple: legacy records without a boundary fingerprint keep their wat
 			),
 		);
 		assert.equal(seen.opts?.contextBlock, undefined, "watermark-covered legacy record must ship no digest");
-		const rec = store.get(sessionKey(undefined, process.cwd(), "acp"));
+		const rec = store.get(sessionKey(undefined, process.cwd()));
 		assert.ok(rec?.digestBoundary, "settle must populate the fingerprint");
-	})();
-});
-
-/** Stream-json wiring: two distinct capturing drivers (the engine heuristic
- *  keys off object identity; production never shares one instance). */
-function streamJsonWiring(store: SessionStore, promptSeen: { opts?: DriverTurnRequest }) {
-	const acpSeen: { opts?: DriverTurnRequest } = {};
-	const streamDriver = capturingDriver(promptSeen);
-	const acpOnlyDriver = capturingDriver(acpSeen);
-	const streamSimple = createStreamSimple({
-		entries: [{ full: "gemini-3.6-flash", id: "gemini-flash", efforts: ["low", "medium", "high"] }],
-		store,
-		driver: streamDriver,
-		acpDriver: acpOnlyDriver,
-		roundTrips: new ToolRoundTrips(streamDriver),
-	});
-	return (ctx: TranscriptContext) =>
-		streamSimple({ ...model, id: "gemini-flash" }, ctx, { cwd: process.cwd() } as unknown as SimpleStreamOptions);
-}
-
-test("streamSimple: stream-json budgets the prompt in bytes, not chars", () => {
-	return (async () => {
-		// 12000 CJK chars = ~36KB of prompt bytes: the prompt ALONE crosses the
-		// ~25KB silent-drop cap, so a char-based budget (25000 - 12000 - 4096
-		// -> 8000-char digest) would ship a doomed turn. The digest must skip.
-		const cjk = "漢".repeat(12_000);
-		process.env.AGY_ENGINE = "stream-json";
-		process.env.AGY_DIGEST = "1";
-		try {
-			const seen: { opts?: DriverTurnRequest } = {};
-			const turn = streamJsonWiring(new SessionStore(tmpStorePath()), seen);
-			await drain(
-				turn(
-					msgContext([
-						{ role: "user", content: "earlier", timestamp: T0 },
-						{
-							role: "assistant",
-							provider: "claude",
-							content: [{ type: "text", text: "claude says hi" }],
-							timestamp: T0 + 1,
-							model: "claude-sonnet-4-6",
-							usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, total: 0 } },
-							stopReason: "stop",
-							api: "anthropic-messages",
-						},
-						{ role: "user", content: cjk, timestamp: T0 + 2 },
-					]),
-				),
-			);
-			assert.doesNotMatch(seen.opts?.prompt ?? "", /context from the broader pi session/);
-			// The over-cap run is hard-sliced with a visible marker (issue #24
-			// prompt guard) instead of shipping a silently dropped turn.
-			const delivered = seen.opts?.prompt ?? "";
-			assert.ok(delivered.startsWith("[truncated]"), "over-cap prompt truncates visibly");
-			assert.ok(delivered.includes("漢"), "the sliced head keeps the prompt intent");
-			assert.ok(Buffer.byteLength(delivered, "utf8") <= 25_000, "the delivered prompt fits the cap");
-		} finally {
-			delete process.env.AGY_ENGINE;
-			delete process.env.AGY_DIGEST;
-		}
-	})();
-});
-
-test("streamSimple: stream-json skips the digest when its own bytes blow the budget", () => {
-	return (async () => {
-		// ASCII prompt (15000 bytes) + a CJK foreign turn (~3000 chars but
-		// ~9000 bytes): the char budget (5904) admits the digest, the byte
-		// budget does not. Fail closed: ship no digest rather than a dropped
-		// turn.
-		const claudeCjk = "字".repeat(3_000);
-		process.env.AGY_ENGINE = "stream-json";
-		process.env.AGY_DIGEST = "1";
-		try {
-			const seen: { opts?: DriverTurnRequest } = {};
-			const turn = streamJsonWiring(new SessionStore(tmpStorePath()), seen);
-			await drain(
-				turn(
-					msgContext([
-						{ role: "user", content: "earlier", timestamp: T0 },
-						{
-							role: "assistant",
-							provider: "claude",
-							content: [{ type: "text", text: claudeCjk }],
-							timestamp: T0 + 1,
-							model: "claude-sonnet-4-6",
-							usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, total: 0 } },
-							stopReason: "stop",
-							api: "anthropic-messages",
-						},
-						{ role: "user", content: "x".repeat(15_000), timestamp: T0 + 2 },
-					]),
-				),
-			);
-			assert.doesNotMatch(seen.opts?.prompt ?? "", /context from the broader pi session/);
-		} finally {
-			delete process.env.AGY_ENGINE;
-			delete process.env.AGY_DIGEST;
-		}
 	})();
 });

@@ -31,16 +31,16 @@ import {
 } from "../src/provider.js";
 import { SessionStore } from "../src/sessions.js";
 import type {
-	StreamDriver,
+	TurnDriver,
 	DriverActivity,
 	DriverTurnRequest,
-} from "../src/driver.js";
+} from "../src/driver-types.js";
 
 const model: Model<Api> = {
 	id: "gemini-flash",
 	name: "Gemini 3.6 Flash (Medium)",
 	api: "agy-bridge" as Api,
-	provider: "antigravity",
+	provider: "agy",
 	baseUrl: "agy-bridge://antigravity",
 	reasoning: false,
 	input: ["text"],
@@ -84,7 +84,7 @@ function fakeDriver(
 			seen.opts = opts;
 			return fakeHandle;
 		},
-	} as unknown as StreamDriver;
+	} as unknown as TurnDriver;
 }
 
 function toolResultMessage(
@@ -101,7 +101,7 @@ function toolResultMessage(
 	} as unknown as Message;
 }
 
-function assistantMessage(text: string, provider = "antigravity"): Message {
+function assistantMessage(text: string, provider = "agy"): Message {
 	return {
 		role: "assistant",
 		content: [{ type: "text", text }],
@@ -111,16 +111,14 @@ function assistantMessage(text: string, provider = "antigravity"): Message {
 }
 
 function makeStreamSimple(
-	driver: StreamDriver,
+	driver: TurnDriver,
 	rt: ToolRoundTrips,
 	store: SessionStore,
-	engine?: "stream-json" | "acp",
 ) {
 	return createStreamSimple({
 		entries: [{ full: "gemini-3.6-flash", id: "gemini-flash" }],
 		store,
 		driver,
-		...(engine === "acp" ? { acpDriver: driver, engine: "acp" as const } : {}),
 		roundTrips: rt,
 	});
 }
@@ -144,19 +142,13 @@ const options = {
  *  then run the retry-shaped context against the same store. Returns the
  *  second pass's driver request and errors. */
 async function bindThenRetry(
-	engine: "stream-json" | "acp" | undefined,
 	retryMessages: Message[],
 	configure?: (env: NodeJS.ProcessEnv) => void,
 ): Promise<{ seen: { opts?: DriverTurnRequest }; errors: AssistantMessage[] }> {
 	const seen: { opts?: DriverTurnRequest } = {};
 	const store = new SessionStore(tmpStorePath());
 	const rt = new ToolRoundTrips(fakeDriver(seen));
-	const streamSimple = makeStreamSimple(
-		fakeDriver(seen, "conv-1"),
-		rt,
-		store,
-		engine,
-	);
+	const streamSimple = makeStreamSimple(fakeDriver(seen, "conv-1"), rt, store);
 
 	const bindErrors = await collect(
 		streamSimple(
@@ -203,7 +195,7 @@ async function bindThenRetry(
 }
 
 test("resume: toolResult tail after a retry-dropped attempt re-opens the bound conversation", async () => {
-	const { seen, errors } = await bindThenRetry(undefined, [
+	const { seen, errors } = await bindThenRetry([
 		{ role: "user", content: "do the task", timestamp: Date.now() } as Message,
 		assistantMessage("let me call the tool"),
 		toolResultMessage("call-x", "TOOL OUTPUT"),
@@ -221,24 +213,9 @@ test("resume: toolResult tail after a retry-dropped attempt re-opens the bound c
 });
 
 test("resume: assistant tail also resumes", async () => {
-	const { seen, errors } = await bindThenRetry(undefined, [
+	const { seen, errors } = await bindThenRetry([
 		{ role: "user", content: "do the task", timestamp: Date.now() } as Message,
 		assistantMessage("partial answer before the failure"),
-	]);
-	assert.equal(errors.length, 0);
-	assert.ok(seen.opts);
-	assert.equal(seen.opts.conversationId, "conv-1");
-	assert.match(
-		seen.opts.prompt,
-		/previous attempt of this turn failed and was discarded/,
-	);
-});
-
-test("resume: same fix on the ACP engine", async () => {
-	const { seen, errors } = await bindThenRetry("acp", [
-		{ role: "user", content: "do the task", timestamp: Date.now() } as Message,
-		assistantMessage("let me call the tool"),
-		toolResultMessage("call-x", "TOOL OUTPUT"),
 	]);
 	assert.equal(errors.length, 0);
 	assert.ok(seen.opts);
@@ -372,7 +349,6 @@ test("resume: digest is skipped on the resume turn", async () => {
 		"other",
 	);
 	const { seen, errors } = await bindThenRetry(
-		undefined,
 		[
 			{
 				role: "user",
@@ -395,7 +371,6 @@ test("resume: digest is skipped on the resume turn", async () => {
 
 test("digest control: the same transcript with a user tail does carry the digest", async () => {
 	const { seen, errors } = await bindThenRetry(
-		undefined,
 		[
 			{
 				role: "user",
@@ -411,12 +386,14 @@ test("digest control: the same transcript with a user tail does carry the digest
 	);
 	assert.equal(errors.length, 0);
 	assert.ok(seen.opts);
-	assert.equal(seen.opts.prompt.includes(DIGEST_PREAMBLE), true);
+	// The digest rides the contextBlock resource, never the prompt text.
+	assert.equal(seen.opts.prompt.includes(DIGEST_PREAMBLE), false);
+	assert.equal(seen.opts.contextBlock?.text.includes(DIGEST_PREAMBLE), true);
 });
 
 /** Driver whose first turn emits one bridge_call (parks the provider) and
  *  never settles an outcome. snapshot() reports the live conversation, the
- *  way a parked stream-json/ACP turn does. */
+ *  way a parked ACP turn does. */
 function parkingDriver(
 	seen: { opts?: DriverTurnRequest },
 	conversationId?: string,
@@ -442,12 +419,12 @@ function parkingDriver(
 			return fakeHandle;
 		},
 		snapshot: () => ({ state: "busy", conversationId, stats: {} }),
-	} as unknown as StreamDriver;
+	} as unknown as TurnDriver;
 }
 
-/** Stream-json session key used by every test here (options.sessionId +
- *  stream-json scope). */
-const STORE_KEY = "sid:resume-test";
+/** Session key used by every test here (options.sessionId + the "@acp"
+ *  store suffix). */
+const STORE_KEY = "sid:resume-test@acp";
 
 test("resume: a first turn that parks then dies still leaves a binding for the retry", async () => {
 	const seen1: { opts?: DriverTurnRequest } = {};
@@ -658,7 +635,7 @@ test("resume: an ERROR outcome after the park keeps the park-time binding", asyn
 		reentry: () => null,
 		run: async () => errorHandle,
 		snapshot: () => ({ state: "busy", conversationId: "conv-park", stats: {} }),
-	} as unknown as StreamDriver;
+	} as unknown as TurnDriver;
 	const seen2: { opts?: DriverTurnRequest } = {};
 	const stream2 = createStreamSimple({
 		entries: [{ full: "gemini-3.6-flash", id: "gemini-flash" }],
@@ -746,10 +723,8 @@ test("resume: a deadline kill of a turn that parked keeps the binding and the re
 	);
 	assert.equal(store.get(STORE_KEY)?.conversationId, "conv-park");
 
-	// The parked turn then hits the overall cap. modelOutputSeen proves the
-	// turn worked, so this must NOT take the poisoned-resume branch (which
-	// would delete the binding and replace the retryable timeout message with
-	// "conversation is dead").
+	// The parked turn then hits the overall cap: the binding must survive
+	// and the retryable timeout message must reach pi unchanged.
 	const deadlineHandle = {
 		id: "deadline-turn",
 		outcome: Promise.resolve({
@@ -758,9 +733,6 @@ test("resume: a deadline kill of a turn that parked keeps the binding and the re
 			finished: true,
 			aborted: false,
 			conversationId: "conv-park",
-			deadline: "timeout" as const,
-			sawResult: false,
-			modelOutputSeen: true,
 		}),
 		next: async (): Promise<DriverActivity | null> => null,
 		pushExternal: (_a: DriverActivity) => {},
@@ -773,7 +745,7 @@ test("resume: a deadline kill of a turn that parked keeps the binding and the re
 		reentry: () => null,
 		run: async () => deadlineHandle,
 		snapshot: () => ({ state: "busy", conversationId: "conv-park", stats: {} }),
-	} as unknown as StreamDriver;
+	} as unknown as TurnDriver;
 	const seen2: { opts?: DriverTurnRequest } = {};
 	const stream2 = createStreamSimple({
 		entries: [{ full: "gemini-3.6-flash", id: "gemini-flash" }],
@@ -822,7 +794,7 @@ test("resume: a deadline kill of a turn that parked keeps the binding and the re
 });
 
 test("resume: an image-only user tail does not resume (images ride normally)", async () => {
-	const { seen, errors } = await bindThenRetry(undefined, [
+	const { seen, errors } = await bindThenRetry([
 		{
 			role: "user",
 			content: [{ type: "image", data: "aGVsbG8=", mimeType: "image/png" }],

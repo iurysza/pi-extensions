@@ -6,7 +6,7 @@
 //
 // The key is options.sessionId when pi provides it, else the cwd (single-
 // conversation-per-process fallback). Stored at
-// <agentDir>/antigravity-bridge/sessions.json with atomic rename.
+// <agentDir>/pi-agy-acp/sessions.json with atomic rename.
 
 import fs from "node:fs";
 import path from "node:path";

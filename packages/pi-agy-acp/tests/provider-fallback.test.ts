@@ -5,14 +5,10 @@
 //      included), so an ACP session/load failure that silently creates a
 //      fresh agy conversation still receives the system prompt and pi-side
 //      context instead of answering blind.
-//   2. Watermark delivery invariant: when a digest build produced content
-//      (or the budget was spent before any build) but nothing shipped
-//      (stream-json byte cap / exhausted budget), the settle write must
-//      HOLD the watermark - re-offering duplicates nothing because nothing
-//      reached agy. Partial renders (budget cut the oldest turns) still
-//      advance but log the hole: the hole can never re-fit under the
-//      newest-first budget, and re-offering it every turn would re-embed
-//      cap-sized duplicate blocks into agy's DB.
+//   2. Watermark delivery invariant: partial renders (budget cut the oldest
+//      turns) still advance but log the hole: the hole can never re-fit
+//      under the newest-first budget, and re-offering it every turn would
+//      re-embed cap-sized duplicate blocks into agy's DB.
 //
 // Harness note: adjacent user messages form ONE trailing run left-bounded
 // by the watermark, so every non-empty digest window below needs an
@@ -34,8 +30,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { ToolRoundTrips, createStreamSimple, SYSTEM_PROMPT_PREAMBLE } from "../src/provider.js";
 import { SessionStore } from "../src/sessions.js";
-import type { StreamDriver, DriverTurnRequest } from "../src/driver.js";
-import type { DriverActivity, TurnHandle, TurnOutcome } from "../src/driver-types.js";
+import type { DriverActivity, DriverTurnRequest, TurnDriver, TurnHandle, TurnOutcome } from "../src/driver-types.js";
 
 const SYS = "You are pi. Follow AGENTS.md.";
 
@@ -53,8 +48,8 @@ const model: Model<Api> = {
 	id: "gemini-flash",
 	name: "Gemini 3.8 Flash",
 	api: "agy-bridge" as Api,
-	provider: "antigravity",
-	baseUrl: "agy-bridge://antigravity",
+	provider: "agy",
+	baseUrl: "agy-bridge://agy",
 	reasoning: false,
 	input: ["text"],
 	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -84,7 +79,7 @@ function ownTurn(text: string, ts = 2000): Message {
 		role: "assistant",
 		content: [{ type: "text", text }],
 		api: "agy-bridge" as never,
-		provider: "antigravity" as never,
+		provider: "agy" as never,
 		model: model.id,
 		usage: zeroUsage(),
 		stopReason: "stop",
@@ -97,7 +92,7 @@ interface TurnScript {
 	activities?: DriverActivity[];
 }
 
-function makeFakeDriver(scripts: TurnScript[], requests: DriverTurnRequest[]): StreamDriver {
+function makeFakeDriver(scripts: TurnScript[], requests: DriverTurnRequest[]): TurnDriver {
 	let idx = 0;
 	const driver = {
 		get activeHandle() {
@@ -119,7 +114,7 @@ function makeFakeDriver(scripts: TurnScript[], requests: DriverTurnRequest[]): S
 			} satisfies TurnHandle as unknown as TurnHandle;
 		},
 	};
-	return driver as unknown as StreamDriver;
+	return driver as unknown as TurnDriver;
 }
 
 function okOutcome(conversationId: string, response = "ok"): TurnOutcome {
@@ -153,10 +148,9 @@ interface Harness {
 	logs: Array<{ event: string; data?: unknown; level?: string }>;
 	store: SessionStore;
 	dir: string;
-	engine: "acp" | "stream-json";
 }
 
-function harness(outcomes: string[], engine: "acp" | "stream-json" = "acp"): Harness {
+function harness(outcomes: string[]): Harness {
 	const requests: DriverTurnRequest[] = [];
 	const logs: Harness["logs"] = [];
 	const driver = makeFakeDriver(
@@ -169,11 +163,10 @@ function harness(outcomes: string[], engine: "acp" | "stream-json" = "acp"): Har
 		entries: [{ id: model.id, full: "gemini-3.8-flash" }],
 		store,
 		driver,
-		...(engine === "acp" ? { acpDriver: driver, engine } : { engine }),
 		roundTrips: new ToolRoundTrips(driver),
 		log: (event, data, level) => logs.push({ event, data, level }),
 	});
-	const h: Harness = { requests, logs, store, dir, engine };
+	const h: Harness = { requests, logs, store, dir };
 	// Draining is the caller's job; keep the stream fn reachable via the box.
 	(h as Harness & { stream: unknown }).stream = streamSimple;
 	return h;
@@ -223,8 +216,7 @@ test("unbound turn ships no fallback", async () => {
 });
 
 test("bound ACP turn carries a fresh-mode fallback (issue #25)", async () => {
-	const root = fs.mkdtempSync(path.join(os.tmpdir(), "agy-fb-agents-"));
-	await withEnv({ AGY_DIGEST: "1", AGY_SYSTEM_PROMPT: "on", AGY_AGENTS_ROOT: root }, async () => {
+	await withEnv({ AGY_DIGEST: "1", AGY_SYSTEM_PROMPT: "on" }, async () => {
 		const h = harness(["conv-a", "conv-a"]);
 		try {
 			await runTurn(h, [user("first task", 1)], SYS);
@@ -242,31 +234,6 @@ test("bound ACP turn carries a fresh-mode fallback (issue #25)", async () => {
 				"the fallback digest is bound:false: own turns ship",
 			);
 			assert.ok(fb.contextBlock?.text.includes("first task"));
-		} finally {
-			fs.rmSync(h.dir, { recursive: true, force: true });
-			fs.rmSync(root, { recursive: true, force: true });
-		}
-	});
-});
-
-test("stream-json byte-cap drop holds the watermark (multibyte digest)", async () => {
-	await withEnv({ AGY_DIGEST: "1", AGY_SYSTEM_PROMPT: "off" }, async () => {
-		const h = harness(["conv-a", "conv-a"], "stream-json");
-		try {
-			await runTurn(h, [user("seed", 1)]);
-			// Emoji are 4 bytes/char: the char budget over-reserves, the byte
-			// check then fails the ship (issue #2 fail-closed). The assistant
-			// turn keeps the emoji inside the digest window.
-			await runTurn(h, [
-				user("seed", 1),
-				user("\u{1F600}".repeat(3000), 2),
-				ownTurn("bridge turn", 3),
-				user("x".repeat(14_000), 4),
-			]);
-			await waitFor(async () => {
-				const rec = await readRecord(h);
-				assert.equal(rec.lastMessageCount, 1, `built-but-dropped: ${JSON.stringify(rec)}`);
-			});
 		} finally {
 			fs.rmSync(h.dir, { recursive: true, force: true });
 		}

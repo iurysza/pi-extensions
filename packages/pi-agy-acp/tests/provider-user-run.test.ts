@@ -23,13 +23,13 @@ import {
 } from "@earendil-works/pi-ai";
 import { ToolRoundTrips, createStreamSimple } from "../src/provider.js";
 import { SessionStore } from "../src/sessions.js";
-import type { StreamDriver, DriverTurnRequest } from "../src/driver.js";
+import type { TurnDriver, DriverTurnRequest } from "../src/driver-types.js";
 
 const model: Model<Api> = {
 	id: "gemini-flash",
 	name: "Gemini 3.6 Flash (Medium)",
 	api: "agy-bridge" as Api,
-	provider: "antigravity",
+	provider: "agy",
 	baseUrl: "agy-bridge://antigravity",
 	reasoning: false,
 	input: ["text"],
@@ -53,7 +53,7 @@ function asst(text: string): Message {
 		role: "assistant",
 		content: [{ type: "text", text }],
 		api: "anthropic-messages" as never,
-		provider: "antigravity" as never,
+		provider: "agy" as never,
 		model: "m",
 		usage: {
 			input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
@@ -98,7 +98,7 @@ type FakeOutcome =
 
 function harness(outcomes: FakeOutcome[]): Harness {
 	const seen: { opts?: DriverTurnRequest } = {};
-	const driver: StreamDriver = {
+	const driver: TurnDriver = {
 		run: async (opts: DriverTurnRequest) => {
 			seen.opts = opts;
 			const raw = outcomes.shift();
@@ -116,7 +116,7 @@ function harness(outcomes: FakeOutcome[]): Harness {
 				pushExternal: () => {},
 			};
 		},
-	} as unknown as StreamDriver;
+	} as unknown as TurnDriver;
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-user-run-"));
 	const store = new SessionStore(path.join(dir, "sessions.json"));
 	const streamSimple = createStreamSimple({

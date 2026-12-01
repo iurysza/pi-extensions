@@ -19,7 +19,7 @@ async function runBash(tool: AnyToolDefinition, command: string): Promise<string
 	return result.content.map((c: { type: string; text?: string }) => (c.type === "text" ? c.text : "")).join("");
 }
 
-const gateOn = { engine: "stream-json", approvals: { gateMode: "shadow", mode: "allow" } };
+const gateOn = { approvals: { gateMode: "shadow", mode: "allow" } };
 
 test("gate startup: shadow bash keeps pi's shellCommandPrefix", { timeout: 30000 }, async () => {
 	const session = await startSession(gateOn, { shellCommandPrefix: "export AGY_GATE_PROBE=prefixed" });
@@ -76,7 +76,7 @@ test("gate startup: bridgeTools none still stages a forced gate", { timeout: 300
 
 test("gate startup: bridgeTools none with the gate off registers no shadows", { timeout: 30000 }, async () => {
 	const session = await startSession(
-		{ engine: "stream-json", bridgeTools: "none", approvals: { gateMode: "off" } },
+		{ bridgeTools: "none", approvals: { gateMode: "off" } },
 		{},
 	);
 	try {
@@ -104,33 +104,22 @@ test("gate startup: a throwing getSettings still stages the gate", { timeout: 30
 	}
 });
 
-test("gate startup: bridgeTools none never registers the listener globally", { timeout: 30000 }, async () => {
-	// none exposes no pi tools, so the global config entry would only
-	// announce the listener to agy processes the user opted out of.
-	const session = await startSession({ ...gateOn, bridgeTools: "none" }, {});
-	try {
-		assert.ok(session.tools.has("bash"), "gate must still stage under none");
-		assert.equal(
-			globalBridgeEntry(session.home).includes(`pi-bridge-${process.pid}`),
-			false,
-			"none must not write a global pi-bridge entry",
-		);
-	} finally {
-		await session.shutdown();
-	}
-});
-
-test("gate startup: normal bridge tools register the listener globally", { timeout: 30000 }, async () => {
-	// Guard for the none skip: with tools exposed the global per-pid entry
-	// is still written so global-config-only agy builds find the bridge.
-	const session = await startSession(gateOn, {});
-	try {
-		assert.ok(
-			globalBridgeEntry(session.home).includes(`pi-bridge-${process.pid}`),
-			"normal bridge tools must keep the global pi-bridge entry",
-		);
-	} finally {
-		await session.shutdown();
+test("gate startup: the listener is never registered globally", { timeout: 30000 }, async () => {
+	// agy acp receives the bridge through per-session mcpServers; no startup
+	// path may write a per-pid entry into the user's global mcp_config.json,
+	// with or without pi tools exposed.
+	for (const config of [gateOn, { ...gateOn, bridgeTools: "none" }]) {
+		const session = await startSession(config, {});
+		try {
+			assert.ok(session.tools.has("bash"), "the gate must still stage");
+			assert.equal(
+				globalBridgeEntry(session.home).includes(`pi-bridge-${process.pid}`),
+				false,
+				`bridgeTools ${JSON.stringify((config as { bridgeTools?: string }).bridgeTools ?? "default")} must not write a global pi-bridge entry`,
+			);
+		} finally {
+			await session.shutdown();
+		}
 	}
 });
 
