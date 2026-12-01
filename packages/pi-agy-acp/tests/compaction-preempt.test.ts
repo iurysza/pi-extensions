@@ -31,6 +31,8 @@ interface PreemptHarness {
 	rt: ToolRoundTrips;
 	closeCalls: Array<{ reason: string; cause?: string }>;
 	closeReleases: Array<() => void>;
+	/** Settle the live turn the way a normal end does (no close). */
+	settle: () => void;
 }
 
 /** Fake driver with an optionally-live handle whose close() mirrors the real
@@ -85,7 +87,13 @@ function makeHarness(active: boolean): PreemptHarness {
 			await new Promise<void>((r) => closeReleases.push(r));
 		},
 	} as unknown as TurnDriver;
-	return { driver, rt: new ToolRoundTrips(driver, undefined, { escalateAfterMs: 1 }), closeCalls, closeReleases };
+	return {
+		driver,
+		rt: new ToolRoundTrips(driver, undefined, { escalateAfterMs: 1 }),
+		closeCalls,
+		closeReleases,
+		settle: () => settleActive(okOutcome("conv-1")),
+	};
 }
 
 function delay(ms: number): Promise<void> {
@@ -109,6 +117,44 @@ describe("preemptParkedTurnForCompaction", () => {
 		const preempted = await preemptParkedTurnForCompaction(h.driver, h.rt, { closeTimeoutMs: 100 });
 		assert.equal(preempted, false);
 		assert.equal(h.closeCalls.length, 0);
+	});
+
+	test("replay cards only: waits for the live turn to settle instead of killing agy", async () => {
+		const h = makeHarness(true);
+		h.rt.track("agy-replay-abc-1", "bash");
+		let result: boolean | undefined;
+		const run = preemptParkedTurnForCompaction(h.driver, h.rt, { settleTimeoutMs: 2_000 }).then((v) => {
+			result = v;
+		});
+		await delay(50);
+		assert.equal(result, undefined, "still waiting while the turn runs");
+		assert.equal(h.closeCalls.length, 0, "agy was not closed");
+		h.settle();
+		await run;
+		assert.equal(result, false, "nothing to preempt once the turn settled on its own");
+		assert.equal(h.closeCalls.length, 0);
+	});
+
+	test("replay cards only: a stuck turn is closed after the bounded wait", async () => {
+		const h = makeHarness(true);
+		h.driver.onTurnEnd = (o) => h.rt.failAll(`turn end (${o.status})`);
+		h.rt.track("agy-replay-abc-1", "bash");
+		const preempted = await preemptParkedTurnForCompaction(h.driver, h.rt, { settleTimeoutMs: 60, closeTimeoutMs: 100 });
+		assert.equal(preempted, true);
+		assert.deepEqual(h.closeCalls, [{ reason: "recycle", cause: COMPACTION_PREEMPT_CAUSE }]);
+		for (const release of h.closeReleases) release();
+	});
+
+	test("replay cards plus a real pi park: still preempts at once", async () => {
+		const h = makeHarness(true);
+		h.driver.onTurnEnd = (o) => h.rt.failAll(`turn end (${o.status})`);
+		h.rt.track("agy-replay-abc-1", "bash");
+		void h.rt.onToolCall("park-1", "AskClaude", {}, new AbortController().signal).catch(() => {});
+		const t0 = Date.now();
+		const preempted = await preemptParkedTurnForCompaction(h.driver, h.rt, { settleTimeoutMs: 5_000, closeTimeoutMs: 100 });
+		assert.equal(preempted, true);
+		assert.ok(Date.now() - t0 < 1_000, "no wait when a real park blocks");
+		for (const release of h.closeReleases) release();
 	});
 
 	test("closes a pi-blocked parked turn and tombstones its parks for late delivery", async () => {
