@@ -140,12 +140,12 @@ export class ExpandedCard {
 /** The divider sits outside the pill background and never mutates timeline state. */
 export class TimelineTool {
 	constructor(
-		private readonly content: { render(width: number): string[]; invalidate(): void },
+		private readonly content: { render(width: number): readonly string[]; invalidate(): void },
 		private readonly timing: () => ToolTiming | undefined,
 		private readonly theme: Pick<Theme, "fg">,
 	) {}
 	invalidate(): void { this.content.invalidate(); }
-	render(width: number): string[] {
+	render(width: number): readonly string[] {
 		const lines = this.content.render(width);
 		const timing = this.timing();
 		if (!timing?.showTimestamp || timing.startedAt === undefined) return lines;
