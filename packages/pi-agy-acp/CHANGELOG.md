@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `skipPermissions` now defaults to false: agy permission requests open a Pi dialog when interactive and are rejected at once when headless. `/agy permissions on` and `AGY_SKIP_PERMISSIONS=1` opt in to auto-approve. UI text no longer says prompts hang.
 - Stability: `request_permission` fails closed at once when Pi has no UI; permission dialogs close when their request ends; `session/cancel` is sent once per turn; the abort listener is removed when a turn settles.
 - No orphans: an exit hook kills every live agy process group, and a pid registry (`acp-pids/`) lets the next Pi start kill a server whose Pi was SIGKILLed. See `docs/PROCESS-LIFECYCLE.md`.
 - Removed the leftover stream-json staging from `src/acp/home.ts`.

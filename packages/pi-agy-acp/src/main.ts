@@ -1095,7 +1095,7 @@ bridgeTools?: BridgeTools;
 
 function settingsRows(ctx: AgyCommandCtx): string[] {
 	const config = loadConfig();
-	const perm = config.skipPermissions ? "auto-approved (DANGEROUS)" : "prompt (hangs in -p)";
+	const perm = config.skipPermissions ? "auto-approved (DANGEROUS)" : "prompt in Pi, reject when headless";
 	// padEnd keyed to the longest label ("AskAntigravity thinking:") so the
 	// value column stays aligned as labels grow. Doctor-only state (engine,
 	// models, sessions, config path) lives in /agy doctor, not here: one
@@ -1485,7 +1485,7 @@ if (val === "plan") {
 					const warn = next.skipPermissions ? "\nWARNING: agy can now run arbitrary commands without review." : "";
 					ui?.notify(`permissions: ${next.skipPermissions ? "auto-approved (DANGEROUS)" : "prompt"}${warn}`, next.skipPermissions ? "warning" : "info");
 				} else {
-					ui?.notify(`permissions: ${loadConfig().skipPermissions ? "auto-approved (DANGEROUS)" : "prompt"}\nusage: /agy permissions on|off\n(off hangs any run_command in non-interactive mode)`, "info");
+					ui?.notify(`permissions: ${loadConfig().skipPermissions ? "auto-approved (DANGEROUS)" : "prompt in Pi, reject when headless"}\nusage: /agy permissions on|off\n(off: agy requests open a Pi dialog; headless runs reject them)`, "info");
 				}
 				return;
 			}
@@ -1603,7 +1603,7 @@ async function openAgyPicker(ui: ExtensionUIContext, ctx: AgyCommandCtx): Promis
 			id: "permissions",
 			label: "Permissions",
 			description:
-				"auto-approved: --dangerously-skip-permissions (required so commands don't hang in -p mode). prompt: agy asks y/n (hangs non-interactively).",
+				"auto-approved: every agy permission request is allowed (DANGEROUS). prompt: requests open a Pi dialog, or are rejected at once when Pi is headless.",
 			currentValue: config.skipPermissions ? "auto-approved" : "prompt",
 			values: ["auto-approved", "prompt"],
 		},

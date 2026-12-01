@@ -4,8 +4,9 @@
 //
 // Knobs today:
 //   mode            "accept-edits" (default) or "plan". Drives agy's --mode.
-//   skipPermissions true (default). Passes --dangerously-skip-permissions so
-//                   commands don't hang on an unanswerable prompt in -p mode.
+//   skipPermissions false (default). agy's permission requests go to a Pi
+//                   dialog when Pi is interactive and are rejected at once when
+//                   headless. true auto-approves them (opt-in, DANGEROUS).
 //
 // Env overrides (AGY_MODE, AGY_SKIP_PERMISSIONS) win over the file so tests
 // and one-off runs can force a setting without editing the file.
@@ -107,12 +108,12 @@ export interface AgyConfig {
 	 *  read-only). Env AGY_READONLY wins over the file.
 	 *  Default false. */
 	readOnly: boolean;
-	/** Auto-approve all agy tool permission requests (--dangerously-skip-permissions).
-	 *  Required for non-interactive use: without it, any `run_command` triggers an
-	 *  interactive y/n prompt that hangs forever in `-p` mode. Defaults true.
-	 *  DANGEROUS: lets agy run arbitrary commands (including destructive ones)
-	 *  without review. The ask tool withholds the flag on plan runs;
-	 *  accept-edits runs need it to avoid hanging on the unanswerable prompt. */
+	/** Auto-approve all agy tool permission requests. Defaults false: a request
+	 *  opens a Pi dialog when Pi is interactive and is rejected at once when
+	 *  headless (print mode, RPC without UI). agy's own toolPermission setting
+	 *  still decides whether it asks at all. true is an opt-in and DANGEROUS:
+	 *  agy can run arbitrary commands (including destructive ones) without
+	 *  review. */
 	skipPermissions: boolean;
 	/** config.json values that were present but unparseable and fell back or
 	 *  failed closed (issue #23). Surfaced by /agy doctor; undefined when
@@ -189,7 +190,7 @@ const DEFAULTS: AgyConfig = {
 	mode: "accept-edits",
 	handoff: "digest",
 	readOnly: false,
-	skipPermissions: true,
+	skipPermissions: false,
 	bridgeTools: "all",
 	digest: true,
 	systemPrompt: true,
