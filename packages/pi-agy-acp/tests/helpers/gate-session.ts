@@ -46,6 +46,11 @@ export interface GateSession {
 	cwd: string;
 	providerDef: { streamSimple?: BridgeStreamSimple } | undefined;
 	shutdown: () => Promise<void>;
+	/** /new, /resume, /fork: run session_shutdown, rewrite the config, run
+	 *  session_start again on the SAME extension instance. */
+	/** Only the session_shutdown handlers (a /new before the next session_start). */
+	endSession: () => Promise<void>;
+	restart: (config: Record<string, unknown>) => Promise<void>;
 }
 
 /** Start one session with the given bridge config and pi settings. `settings`
@@ -135,7 +140,15 @@ export async function startSession(
 		}
 		throw err;
 	}
-	return { tools, home, cwd: workspace, providerDef, shutdown: runShutdown };
+	const restart = async (config: Record<string, unknown>) => {
+		for (const h of handlers["session_shutdown"] ?? []) await h({ reason: "new" }, ctx);
+		fs.writeFileSync(path.join(agentDir, "pi-agy-acp", "config.json"), JSON.stringify(config));
+		for (const h of handlers["session_start"] ?? []) await h({ reason: "new" }, ctx);
+	};
+	const endSession = async () => {
+		for (const h of handlers["session_shutdown"] ?? []) await h({ reason: "new" }, ctx);
+	};
+	return { tools, home, cwd: workspace, providerDef, shutdown: runShutdown, restart, endSession };
 }
 
 export function globalBridgeEntry(home: string): string {

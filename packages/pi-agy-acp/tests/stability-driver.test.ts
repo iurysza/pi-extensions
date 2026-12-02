@@ -430,6 +430,24 @@ describe("idle guard and timers", () => {
 		assert.ok(types.includes("tool_done"));
 	}, 20_000);
 
+	test("a native tool that never ends still hits the open-tool ceiling", async () => {
+		const r = rig({}, { openToolIdleCeilingMs: 1500 });
+		const handle = await r.driver.run({
+			cwd: r.dir,
+			model: "gemini-4-neon",
+			effort: undefined,
+			mode: "accept-edits",
+			skipPermissions: true,
+			conversationId: null,
+			prompt: "tool:30000",
+			inactivityMin: 0.01, // 0.6 s, below the ceiling
+		});
+		for (;;) if ((await handle.next()) === null) break;
+		const outcome = await handle.outcome;
+		assert.equal(outcome.status, "ERROR");
+		assert.match(outcome.error ?? "", /stalled/);
+	}, 20_000);
+
 	test("the stall guard still fires for silence outside a tool", async () => {
 		const r = rig();
 		const handle = await r.driver.run({

@@ -17,6 +17,7 @@
 // We do NOT emit toolCall blocks: agy runs its OWN closed tool loop, so there
 // is no toolUse stopReason and no tool-result delivery path back to pi.
 
+import { FAIL_REASON_ABORTED } from "./park-reasons.js";
 import {
 	createAssistantMessageEventStream,
 	getCurrentSystemPrompt,
@@ -960,6 +961,7 @@ export function formatEscalatedAck(e: BridgeEscalation): BridgeCallResultShape {
  *  fires when the poll ANSWERS, not when the HTTP response lands. */
 export const POLL_WAIT_MS = 110_000;
 
+
 /** Still-running poll answers served before the poll answer switches to the
  *  turn-end handoff. Every poll answer costs agy a full inference, so a
  *  30-minute human-gated park costs roughly this constant plus the ack
@@ -1284,7 +1286,7 @@ export class ToolRoundTrips {
 			const timer = setTimeout(() => {
 				this.#fail(callId, `pi tool round-trip timed out after ${BRIDGE_TIMEOUT_MS / 1000}s`);
 			}, BRIDGE_TIMEOUT_MS);
-			const onAbort = () => this.#fail(callId, "agy disconnected before the tool result arrived");
+			const onAbort = () => this.#fail(callId, FAIL_REASON_ABORTED);
 			signal.addEventListener("abort", onAbort, { once: true });
 			const entry: PendingRoundTrip = { kind: "bridge", name, resolve, reject, timer, onAbort, signal };
 			const escalateAfterMs = typeof this.#escalateAfterMs === "function" ? this.#escalateAfterMs(name) : this.#escalateAfterMs;

@@ -14,9 +14,11 @@ export function warnToastText(event: string, data: unknown): string | undefined 
 	if (event === "round-trip-fail") {
 		return `Bridge tool call failed: ${String(d.name ?? "tool")} (${String(d.reason ?? "unknown")})`;
 	}
-	if (event.startsWith("stall:")) return "Antigravity stalled with no output; the turn was stopped";
-	if (event.startsWith("timeout:")) return "Antigravity turn timed out";
-	if (event.startsWith("exit:") && event !== "exit:0") return "Antigravity process exited unexpectedly";
+	// Names as the ACP driver logs them ("stall", "timeout"). Process exits are
+	// debug-tier ("exit") or excluded ("connection-exited"): the turn's own error
+	// block carries real crashes.
+	if (event === "stall") return "Antigravity stalled with no output; the turn was stopped";
+	if (event === "timeout") return "Antigravity turn timed out";
 	if (event === "turn-error") return `Antigravity turn issue: ${String(d.reason ?? "unknown")}`;
 	return undefined;
 }
