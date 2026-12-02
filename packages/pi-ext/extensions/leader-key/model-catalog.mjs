@@ -109,8 +109,12 @@ export function buildPickerViewModel({ catalog, availableModels, currentModel, c
     if (seen.has(key)) continue;
     seen.add(key);
     const tier = MODEL_TIERS.find((tier) => tier === entry.tier);
-    const name = entry.matched.name.replace(/^(sonnet|opus|fable|haiku)-(\d[\d.]*)$/,
-      (_, family, version) => `${family[0].toUpperCase()}${family.slice(1)} ${version}`);
+    const name = entry.matched.name
+      .replace(/^(sonnet|opus|fable|haiku)-(\d[\d.]*)$/,
+        (_, family, version) => `${family[0].toUpperCase()}${family.slice(1)} ${version}`)
+      .replace(/\s*\(agy\)\s*$/i, "")
+      .replace(/\s*@\s*\d+[kKmMbB]\b/g, "")
+      .trim();
     entries.push({
       ...(tier ? { tier } : {}),
       label: tier ? name : `${entry.nickname} — ${entry.matched.name}`,

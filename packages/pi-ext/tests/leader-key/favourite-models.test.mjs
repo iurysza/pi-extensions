@@ -165,6 +165,28 @@ describe("buildPickerViewModel", () => {
       [undefined, "Budget in name only — Local model", "low", false],
     ]);
   });
+  it("strips (agy) and @<ctx> suffixes from tiered display labels", () => {
+    const neon = makeModel("agy", "gemini-4-neon", "Gemini 4 Neon (agy)");
+    const carbon = makeModel("agy", "gemini-4-carbon", "Gemini 4 Carbon (agy)");
+    const grok = makeModel("cursor", "grok-4.7@256k", "Grok 4.7 @ 256k");
+    const view = buildPickerViewModel({
+      catalog: {
+        entries: [
+          { nickname: "Workhorse Neon", provider: "agy", model: "gemini-4-neon", tier: "workhorse", thinking: "medium" },
+          { nickname: "Frontier Carbon", provider: "agy", model: "gemini-4-carbon", tier: "frontier", thinking: "medium" },
+          { nickname: "Budget Grok", provider: "cursor", model: "grok-4.7@256k", tier: "budget", thinking: "high" },
+        ],
+      },
+      availableModels: [neon, carbon, grok],
+      currentModel: neon,
+      currentThinking: "medium",
+    });
+    assert.deepStrictEqual(view.entries.map(({ tier, label }) => [tier, label]), [
+      ["workhorse", "Gemini 4 Neon"],
+      ["frontier", "Gemini 4 Carbon"],
+      ["budget", "Grok 4.7"],
+    ]);
+  });
 });
 
 describe("helpers", () => {
