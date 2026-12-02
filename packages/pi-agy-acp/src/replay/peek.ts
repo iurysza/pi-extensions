@@ -12,8 +12,25 @@ export const HOLD_TIMEOUT: unique symbol = Symbol("replay-hold-timeout");
 
 export class PeekableHandle {
 	#pending: Promise<DriverActivity | null> | undefined;
+	#failed = false;
 
-	constructor(readonly inner: TurnHandle) {}
+	constructor(readonly inner: TurnHandle) {
+		// Remember how the turn ended: a retained handle whose turn was killed
+		// (a compaction recycle, a crash) has nothing left to continue.
+		inner.outcome.then(
+			(o) => {
+				this.#failed = o.status !== "OK" || o.aborted === true;
+			},
+			() => {
+				this.#failed = true;
+			},
+		);
+	}
+
+	/** True once the turn settled with an error or aborted. */
+	get failed(): boolean {
+		return this.#failed;
+	}
 
 	get outcome(): TurnHandle["outcome"] {
 		return this.inner.outcome;
@@ -53,9 +70,12 @@ export class TurnRetention {
 		this.#held = { ids: new Set(ids), peek };
 	}
 
+	/** True when a retained handle waits for one of these ids AND its turn can
+	 *  still be continued: one that ended in error or abort (a compaction
+	 *  recycle, a crash) has nothing left to read. */
 	holds(ids: readonly string[]): boolean {
 		const held = this.#held;
-		return held !== undefined && ids.some((id) => held.ids.has(id));
+		return held !== undefined && !held.peek.failed && ids.some((id) => held.ids.has(id));
 	}
 
 	/** The retained handle when one of `ids` was parked; those ids are spent. */

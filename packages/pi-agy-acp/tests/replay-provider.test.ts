@@ -595,4 +595,105 @@ describe("replay continuation and card timing (round 1)", () => {
 		const msg = final(await drain(next));
 		assert.equal((msg.content[0] as { text: string }).text, "The command finished.");
 	});
+
+	test("park, compaction recycle, continue: a new dispatch with the compaction resume prompt", async () => {
+		// Compaction waits 60 s for the turn, gives up and closes it: the turn
+		// settles with an error and the conversation is rotated. The retained
+		// handle is dead, so the next pass must dispatch, not continue.
+		const turns: Array<{ push: (...a: Array<DriverActivity | null>) => void; settle: (o: object) => void }> = [];
+		const prompts: string[] = [];
+		let active: TurnHandle | null = null;
+		const makeTurn = () => {
+			const queue: Array<DriverActivity | null> = [];
+			const waiters: Array<() => void> = [];
+			let settle!: (o: object) => void;
+			const outcome = new Promise<object>((r) => (settle = r));
+			const wake = () => {
+				for (const w of waiters.splice(0)) w();
+			};
+			const handle = {
+				id: `t${turns.length + 1}`,
+				outcome,
+				next: async () => {
+					for (;;) {
+						if (queue.length > 0) return queue.shift() ?? null;
+						await new Promise<void>((r) => waiters.push(r));
+					}
+				},
+				pushExternal: () => {},
+			} as unknown as TurnHandle;
+			const turn = {
+				handle,
+				push: (...a: Array<DriverActivity | null>) => {
+					queue.push(...a);
+					wake();
+				},
+				settle: (o: object) => {
+					settle(o);
+					queue.push(null);
+					wake();
+				},
+			};
+			turns.push(turn);
+			return turn;
+		};
+		const driver = {
+			get activeHandle() {
+				return active;
+			},
+			reentry: () => active,
+			kickIdle: () => {},
+			snapshot: () => ({ conversationId: undefined }),
+			run: async (req: DriverTurnRequest) => {
+				prompts.push(String(req.prompt));
+				const t = makeTurn();
+				active = t.handle;
+				if (turns.length > 1) {
+					t.push({ type: "text", delta: "resumed after compaction" });
+					active = null;
+					t.settle({ status: "OK", response: "resumed after compaction", finished: true, aborted: false, conversationId: "conv-2" });
+				}
+				return t.handle;
+			},
+		} as unknown as TurnDriver;
+		class ArmedSet extends Set<string> {
+			armed = false;
+			override has(): boolean {
+				return this.armed;
+			}
+		}
+		const handoff = new ArmedSet();
+		const rt = new ToolRoundTrips(driver);
+		const replay = replayDeps(ALL);
+		const streamSimple = createStreamSimple({
+			entries: [{ full: "gemini-3.6-flash", id: "gemini-flash" }],
+			store: new SessionStore(path.join(fs.mkdtempSync(path.join(os.tmpdir(), "agy-replay-")), "sessions.json")),
+			driver,
+			roundTrips: rt,
+			replay,
+			pendingCompactionHandoff: handoff,
+		});
+		const run = (context: TranscriptContext) => streamSimple(model, context, { cwd: "/work" } as unknown as SimpleStreamOptions);
+
+		const s1 = run(userContext("long task"));
+		await new Promise((r) => setTimeout(r, 10));
+		const { start, end } = loadPair("run_command.ok");
+		turns[0]!.push(startOf("run_command.ok"), doneOf("run_command.ok"));
+		void start;
+		void end;
+		const first = final(await drain(s1));
+		const ids = toolCalls(first).map((c) => c.id);
+		// Compaction's close("recycle") kills the turn, then rotates the conversation.
+		active = null;
+		turns[0]!.settle({ status: "ERROR", response: "", error: "ACP driver recycled mid-turn (compaction)", finished: true, aborted: false });
+		rt.failAll("turn ended", { keepReplay: true }); // onTurnEnd: not aborted
+		handoff.armed = true;
+		for (const id of ids) replay.store.consume(id);
+
+		const second = final(await drain(run(continuation(first, "long task", ids))));
+		assert.equal(turns.length, 2, "a new agy turn was dispatched");
+		assert.equal(second.stopReason, "stop");
+		assert.equal((second.content[0] as { text: string }).text, "resumed after compaction");
+		assert.match(prompts[1] ?? "", /compacted into a summary/);
+	});
 });

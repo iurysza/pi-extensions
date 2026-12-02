@@ -1837,6 +1837,10 @@ const key = sessionKey(options, cwd);
 	// A retained replay turn needs no live driver turn: compaction can rotate the
 	// conversation after the park, and the reply agy streamed since must still
 	// be read from the retained handle (no agy dispatch).
+	// One tick first: the retained handle learns how its turn ended through the
+	// outcome promise, and a pass that starts right after the turn settled must
+	// see it.
+	if (!ephemeral && deps.replay) await Promise.resolve();
 	const retainedReplay = !ephemeral && (deps.replay?.holds(deps.roundTrips.pendingIds) ?? false);
 	const collectibleIds = ephemeral || (compactionHandoff && !deps.driver.activeHandle && !retainedReplay)
 		? []

@@ -107,6 +107,7 @@ import {
 	serializeToolSchema,
 } from "./bridge-catalog.js";
 import { withDialogLock } from "./dialog-lock.js";
+import { installReplayLifecycle, type ReplayLifecycle } from "./replay/lifecycle.js";
 import { registerAgyReplay } from "./replay/register.js";
 
 function resolveAgyBinary(): string {
@@ -378,6 +379,7 @@ const activeDriver = (): TurnDriver => acpDriver;
 	// ToolRoundTrips, so the provider bridges the two here (both engines).
 	// The file log records the outcome first: ERROR/aborted turns are the
 	// single most useful support signal.
+	let replayLife: ReplayLifecycle | undefined; // set once replay registers, below
 	const onTurnEnd = (outcome: TurnOutcome) => {
 		fileLog.log(
 			"turn-end",
@@ -388,8 +390,8 @@ const activeDriver = (): TurnDriver => acpDriver;
 		);
 		// A settled turn can still be continued after a replay park (Pi calls back
 		// once its hooks are done), unless it ended aborted: then nothing will.
-		roundTrips.failAll(FAIL_REASON_TURN_END, { keepReplay: !outcome.aborted });
-		if (outcome.aborted) dropReplayState();
+		if (replayLife) replayLife.turnEnded(outcome, FAIL_REASON_TURN_END);
+		else roundTrips.failAll(FAIL_REASON_TURN_END);
 		// Closes a poll run that no display event flushed.
 		closePollRun();
 		// Stamp live escalations with the ended turn's conversation: the park
@@ -567,6 +569,8 @@ acpDriver.onTurnEnd = onTurnEnd;
 			const preempted = await preemptParkedTurnForCompaction(activeDriver(), roundTrips, {
 				log: (msg, data, level) => fileLog.log(msg, data, level ?? "info"),
 			});
+			// Compaction closed the turn: nothing is left to continue.
+			if (preempted) replayLife?.dropState();
 			if (preempted && activeUi) {
 				activeUi.notify(
 					"Compaction interrupted a parked agy turn; its tool results will be re-sent to the next agy conversation.",
@@ -645,13 +649,8 @@ acpDriver.onTurnEnd = onTurnEnd;
 	});
 	// Native tool replay: real Pi cards for agy's own tool calls (src/replay).
 	const replay = registerAgyReplay(pi);
-	// The agent loop is over (agent_end) or its turn was aborted: no
-	// continuation can arrive, so parked replay ids and the retained handle go.
-	function dropReplayState(): void {
-		replay.release();
-		roundTrips.dropReplay();
-	}
-	pi.on("agent_end", () => dropReplayState());
+	// Drops parked replay state when nothing can continue it (src/replay/lifecycle.ts).
+	replayLife = installReplayLifecycle(pi, replay, roundTrips);
 	const rawStreamSimple = createStreamSimple({
 		entries,
 		store,
