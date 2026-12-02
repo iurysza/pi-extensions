@@ -406,6 +406,28 @@ async function turn2(r: Rig, prompt: string): Promise<TurnOutcome> {
 	return await handle.outcome;
 }
 
+describe("turnAborted", () => {
+	test("is false on a live turn, true once the abort signal fires, and false again after the turn ends", async () => {
+		const r = rig();
+		const ctrl = new AbortController();
+		let during: boolean | undefined;
+		let afterAbort: boolean | undefined;
+		const t = await turn(r, "hang", {
+			signal: ctrl.signal,
+			onActivity: (a) => {
+				if (a.type !== "text") return;
+				during = r.driver.turnAborted;
+				ctrl.abort();
+				afterAbort = r.driver.turnAborted;
+			},
+		});
+		assert.equal(during, false);
+		assert.equal(afterAbort, true);
+		assert.equal(t.outcome.aborted, true);
+		assert.equal(r.driver.turnAborted, false);
+	}, 20_000);
+});
+
 describe("idle guard and timers", () => {
 	test("a silent native tool longer than the inactivity budget does not stall the turn", async () => {
 		const r = rig();

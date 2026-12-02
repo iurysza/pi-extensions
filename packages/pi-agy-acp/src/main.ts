@@ -1166,12 +1166,6 @@ if (mode !== "off") {
 		agyRuntimeReady = false;
 		agyRuntimePromise = null;
 		lastSessionCtx = null;
-		// Gate state belongs to the session. /new, /resume and /fork re-run
-		// activation, which sets it again; a stale flag would keep a hook staged
-		// for a listener that is gone (M4).
-		gateActive = false;
-		gateUnavailable = undefined;
-		roundTrips.approvalPark = undefined;
 		const h = mcpHandle;
 		mcpHandle = null;
 		try {
@@ -1188,6 +1182,13 @@ await acpDriver.close("recycle", "session shutdown");
 			await h?.close();
 			hiddenBridgeTools.clear();
 		} finally {
+			// Gate state belongs to the session. /new, /resume and /fork re-run
+			// activation, which sets it again; a stale flag would keep a hook staged
+			// for a listener that is gone (M4). After failAll, so pending approval
+			// tickets are still answered with a deny.
+			gateActive = false;
+			gateUnavailable = undefined;
+			roundTrips.approvalPark = undefined;
 			// Leaving the realm revokes this session's route; only the last session
 			// to leave tears down the shared listener and per-realm artifacts.
 			await realmSession?.leave();

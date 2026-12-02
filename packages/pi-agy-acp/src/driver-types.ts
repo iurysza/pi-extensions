@@ -195,6 +195,9 @@ export interface DriverSnapshot {
 export interface TurnDriver {
 	readonly state: DriverState;
 	readonly activeHandle: TurnHandle | null;
+	/** True once the active turn was aborted (Esc, signal). Lets a parked tool
+	 *  call tell a deliberate abort from agy dropping the request on its own. */
+	readonly turnAborted?: boolean;
 	run(request: DriverTurnRequest): Promise<TurnHandle>;
 	/** Re-attach to the active turn (pi toolUse continuation). */
 	reentry(): TurnHandle | null;

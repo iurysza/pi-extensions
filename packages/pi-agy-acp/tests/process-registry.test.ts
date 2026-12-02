@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, test } from "vitest";
+import { serverGone } from "../src/acp/connection.js";
 import { registerAcpProcess, sweepOrphanAcpProcesses } from "../src/acp/process-registry.js";
 
 const FAKE = fileURLToPath(new URL("./helpers/stability-acp-server.mjs", import.meta.url));
@@ -233,4 +234,22 @@ describe("exit hook (the server never outlives a pi that ends on its own terms)"
 		// The registry sweep above is what kills such a server on the next start.
 		assert.equal(alive(serverPid), true);
 	}, 30_000);
+});
+
+describe("serverGone (exit hook liveness check)", () => {
+	const self = process.pid; // alive: kill(pid, 0) succeeds
+	test("a ps that could not run (error, timeout, null status) means still there", () => {
+		assert.equal(serverGone(self, () => ({ status: null, error: new Error("spawnSync ps ENOENT") })), false);
+		assert.equal(serverGone(self, () => ({ status: null, stdout: "" })), false, "timeout kill: null status");
+	});
+	test("a ps that ran: empty or non-zero is gone, a zombie is gone, a live state is not", () => {
+		assert.equal(serverGone(self, () => ({ status: 1, stdout: "" })), true);
+		assert.equal(serverGone(self, () => ({ status: 0, stdout: "  Z+ \n" })), true);
+		assert.equal(serverGone(self, () => ({ status: 0, stdout: "S\n" })), false);
+	});
+	test("a pid that no longer exists is gone without asking ps", () => {
+		let asked = false;
+		assert.equal(serverGone(2 ** 22 + 12345, () => ((asked = true), { status: 0, stdout: "S" })), true);
+		assert.equal(asked, false);
+	});
 });
