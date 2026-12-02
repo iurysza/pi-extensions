@@ -8,6 +8,8 @@
 //   die            chunk "C1", then SIGKILL itself (crash mid-turn)
 //   hang           chunk "C1", then nothing until session/cancel
 //   hang-deaf      chunk "C1", then nothing; session/cancel is ignored
+//   tool:<ms>      a native tool_call, silence for <ms>, tool_call_update
+//                  completed, chunk "tool-done", end_turn
 //   perm           session/request_permission, waits for the answer, then
 //                  chunk "answer=<optionId|outcome>", end_turn
 //
@@ -135,6 +137,14 @@ async function prompt(id, params) {
 			chunk(sessionId, `${Date.now()}|`);
 			await sleep(Number(ms));
 		}
+		send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+	} else if (text.startsWith("tool:")) {
+		const ms = Number(text.split(":")[1]);
+		const update = (u) => send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: u } });
+		update({ sessionUpdate: "tool_call", toolCallId: "n1", title: "run_command", kind: "execute", status: "in_progress", rawInput: { CommandLine: "sleep" } });
+		await sleep(ms);
+		update({ sessionUpdate: "tool_call_update", toolCallId: "n1", status: "completed", content: [{ type: "content", content: { type: "text", text: "ok" } }] });
+		chunk(sessionId, "tool-done");
 		send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
 	} else if (text.startsWith("die")) {
 		chunk(sessionId, "C1");

@@ -200,3 +200,13 @@ export async function listAgyTasks(
 export async function tailAgyTaskLog(logPath: string): Promise<string> {
 	return readTranscriptTail(logPath, TASK_TAIL_BYTES);
 }
+
+/** Parse the argument string of `/agy tasks ...` (it still starts with the
+ *  word "tasks"). `/agy tasks tail 3` -> { tail: 3 }; a bad id -> { tail: "invalid" };
+ *  anything else -> the dashboard. */
+export function parseTasksArgs(args: string | undefined): { tail: number | "invalid" } | { tail: null } {
+	const words = (args ?? "").trim().split(/\s+/).slice(1);
+	if (words[0]?.toLowerCase() !== "tail") return { tail: null };
+	const id = Number(words[1]);
+	return { tail: Number.isInteger(id) && id >= 0 && words[1] !== undefined && words[1] !== "" ? id : "invalid" };
+}

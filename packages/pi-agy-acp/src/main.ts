@@ -47,6 +47,7 @@ import { preemptParkedTurnForCompaction } from "./compaction-preempt.js";
 import { PollRunFolder, type PollRunData } from "./poll-fold.js";
 import {
 	createShadowTool,
+	gateShadowsNotOwned,
 	stripMarkerFields,
 	bashSettingsOptions,
 	type AnyToolDefinition,
@@ -68,7 +69,8 @@ import { spawn } from "node:child_process";
 import { fetchAgyQuota, formatAgyQuotaReport } from "./usage.js";
 import { artifactOpenCommand, listAgyArtifacts } from "./artifacts.js";
 import { showArtifactsBrowser } from "./artifacts-ui.js";
-import { listAgyTasks, tailAgyTaskLog } from "./tasks.js";
+import { warnToastText } from "./warn-toast.js";
+import { listAgyTasks, parseTasksArgs, tailAgyTaskLog } from "./tasks.js";
 import { showTasksBrowser } from "./tasks-ui.js";
 import { agyConversationDir } from "./agy-paths.js";
 import { armBackgroundWatch, rearmPlansFromEntries, type BackgroundWatchEntry, type BackgroundWatchHandle } from "./background-watch.js";
@@ -152,8 +154,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	fileLogRef = fileLog;
 	// Warn tier = user-facing: the default file log keeps ONLY errors (zero
 	// routine disk traffic), so a warn that never reaches the UI is lost.
-	// Every warn toasts here instead; AGY_DEBUG=1 restores the full file
-	// trail. Silent exceptions: deliberate aborts (pi already shows
+	// Allow-listed warns toast here instead (others are internal detail);
+	// AGY_DEBUG=1 restores the full file trail. Silent exceptions: deliberate aborts (pi already shows
 	// "Operation aborted") and connection exits (the turn's own error block
 	// carries real crashes). call-tool-fail needs no exclusion here: its tier
 	// is debug or error, never warn. No UI (headless): warn text falls back
@@ -162,24 +164,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	fileLog.log = (event, data, level) => {
 		rawFileLog(event, data, level);
 		if (level !== "warn") return;
-		if (event.startsWith("abort:") || event === "connection-exited" || event === "models-auth-required") return;
-		const d = (data ?? {}) as Record<string, unknown>;
-		let text: string;
-		if (event === "auth-required") {
-			text = formatAgyAuthError();
-		} else if (event === "round-trip-fail") {
-			text = `Bridge tool call failed: ${String(d.name ?? "tool")} (${String(d.reason ?? "unknown")})`;
-		} else if (event.startsWith("stall:")) {
-			text = "Antigravity stalled with no output; the turn was stopped";
-		} else if (event.startsWith("timeout:")) {
-			text = "Antigravity turn timed out";
-		} else if (event.startsWith("exit:") && event !== "exit:0") {
-			text = "Antigravity process exited unexpectedly";
-		} else if (event === "turn-error") {
-			text = `Antigravity turn issue: ${String(d.reason ?? "unknown")}`;
-		} else {
-			text = `Antigravity warning: ${event}`;
-		}
+		const text = warnToastText(event, data);
+		if (text === undefined) return;
 		if (activeUi) activeUi.notify(text, "warning");
 		else console.error(`[pi-agy-acp] ${text}`);
 	};
@@ -251,7 +237,15 @@ let agySetupOffer: (() => Promise<void>) | null = null;
 				// Queued behind another dialog while the request was cancelled
 				// (Esc, park timeout): do not open a dialog nobody waits for.
 				if (signal.aborted) return undefined;
-				const labels = req.options.map((o) => o.name ?? o.kind ?? o.optionId ?? "?");
+				// ui.select returns the label string, so duplicate names would map to the
+				// first option. Make labels unique and resolve the pick by index.
+				const seen = new Map<string, number>();
+				const labels = req.options.map((o) => {
+					const base = o.name ?? o.kind ?? o.optionId ?? "?";
+					const n = (seen.get(base) ?? 0) + 1;
+					seen.set(base, n);
+					return n === 1 ? base : `${base} (${n})`;
+				});
 				const title = req.toolCall?.title ? `agy requests: ${req.toolCall.title}` : "agy requests permission";
 				const picked = await ui.select(title, labels, { signal });
 				if (picked === undefined) return undefined;
@@ -436,6 +430,9 @@ acpDriver.onTurnEnd = onTurnEnd;
 			const cacheBase = sums.input + sums.cacheRead;
 			const cachePct = cacheBase > 0 ? Math.round((sums.cacheRead / cacheBase) * 100) : 0;
 			const status = ctx.ui.theme.fg("dim", `ACP ≈ ${input} in / ${output} out · cache ${cachePct}% · ${sums.calls} calls`);
+			// Per-turn token chatter in the footer is debug detail (N12); the same
+			// numbers go to the file log at turn end.
+			if (!["1", "true", "on"].includes((process.env.AGY_DEBUG ?? "").toLowerCase())) return;
 			if (status !== lastUsageStatus) {
 				lastUsageStatus = status;
 				ctx.ui.setStatus("agy-usage", status);
@@ -1092,11 +1089,19 @@ if (mode !== "off") {
 							createShadowTool(base, policy, { verifyTicket: (t) => handle.approvals.has(t) }),
 						);
 					}
-					// The park is wired ONLY after the shadows are registered: an
-					// approval toolUse must never dispatch to the REAL builtin and
-					// execute locally.
-					roundTrips.approvalPark = handle.approvals;
-					gateUnavailable = undefined;
+					// The park is wired ONLY after the shadows are registered AND
+					// ours: pi keeps the first registration of a tool name, so an
+					// extension loaded earlier (tool-presentation) can silently
+					// own bash/write/edit. An approval toolUse would then run the
+					// real builtin locally, so the gate stays unavailable.
+					const foreign = gateShadowsNotOwned(pi.getAllTools());
+					if (foreign.length > 0) {
+						gateUnavailable = `another extension owns the pi ${foreign.join("/")} tool, so the gate's shadow tools are not active`;
+						fileLog.log("gate-shadow-not-owned", { tools: foreign }, "error");
+					} else {
+						roundTrips.approvalPark = handle.approvals;
+						gateUnavailable = undefined;
+					}
 				}
 			}
 		} else {
@@ -1222,7 +1227,7 @@ function statusText(ctx: AgyCommandCtx): string {
 		`  sessions:      ${ctx.store.size} bound`,
 		`  config:        ${configPath()}`,
 		"",
-		"Subcommands:/agy refresh, /agy auth, /agy auth-manual, /agy mode plan|accept-edits, /agy readonly on|off, /agy permissions on|off, /agy subagents, /agy quota, /agy artifacts [open <n|name>], /agy tasks [tail <id>], /agy bridge all|mcp|codemode|none,/agy tools [hide|show <name>|reset], /agy digest on|off, /agy system-prompt on|off,/agy timeout <1-1440|off>, /agy clear, /agy doctor",
+		"Subcommands: /agy refresh, /agy auth, /agy auth-manual, /agy mode plan|accept-edits, /agy readonly on|off, /agy permissions on|off, /agy subagents, /agy quota, /agy artifacts [open <n|name>], /agy tasks [tail <id>], /agy bridge all|mcp|codemode|none,/agy tools [hide|show <name>|reset], /agy digest on|off, /agy system-prompt on|off,/agy timeout <1-1440|off>, /agy clear, /agy doctor",
 	].join("\n");
 }
 
@@ -1230,7 +1235,7 @@ function statusText(ctx: AgyCommandCtx): string {
 function registerAgyCommand(pi: ExtensionAPI, ctx: AgyCommandCtx): void {
 	pi.registerCommand("agy", {
 		description:
-			"Antigravity provider: doctor (health + settings), settings picker, clear sessions.Usage: /agy [refresh|doctor|auth|auth-manual|mode plan|accept-edits|readonly on|off|permissions on|off|subagents|quota|artifacts [open <n|name>]|tasks [tail <id>]|bridge all|mcp|codemode|none|tools [hide|show <name>|reset]|digest on|off|system-prompt on|off|timeout <1-1440|off>|clear]",
+			"Antigravity provider: doctor (health + settings), settings picker, clear sessions. Usage: /agy [refresh|doctor|auth|auth-manual|mode plan|accept-edits|readonly on|off|permissions on|off|subagents|quota|artifacts [open <n|name>]|tasks [tail <id>]|bridge all|mcp|codemode|none|tools [hide|show <name>|reset]|digest on|off|system-prompt on|off|timeout <1-1440|off>|clear]",
 		handler: async (args, cmdCtx: ExtensionCommandContext) => {
 			const ui = cmdCtx.ui;
 			if (ui) ctx.setActiveUi(ui);
@@ -1317,7 +1322,7 @@ const cliFloor = MIN_AGY_ACP_VERSION;
 					"Antigravity doctor (no tokens spent)",
 `  bridge:        ${config.bridgeTools}${port ? ` (port ${port})` : " (not running)"}`,
 					...(config.bridgeTools === "codemode" && !pi.getActiveTools().includes("codemode")
-						? ["  bridge:        codemode tool INACTIVE in pi;agy sees an all-mode catalog without the codemode note. Activate with --tools codemode or the defaultTools setting."]
+						? ["  bridge:        codemode tool INACTIVE in pi; agy sees an all-mode catalog without the codemode note. Activate with --tools codemode or the defaultTools setting."]
 						: []),
 					`  driver:        ${snap.state}${snap.pid ? ` pid=${snap.pid}` : ""}${snap.conversationId ? ` session=${snap.conversationId.slice(0, 8)}` : ""}`,
 					`  driver stats:  spawns=${snap.stats.spawns} turns=${snap.stats.turns} reused=${snap.stats.reused} recycles=${snap.stats.recycles}${snap.stats.lastRecycleReason ? ` (last: ${snap.stats.lastRecycleReason})` : ""}`,
@@ -1418,14 +1423,14 @@ if (val === "plan") {
 					return;
 				}
 				const dir = agyConversationDir(conversationId);
-				const rest = (args ?? "").trim().split(/\s+/);
+				const parsedTasksArgs = parseTasksArgs(args);
 
 				// /agy tasks tail <id>: last bytes of one task log into chat.
 				// Resolved against the scanned list, not a rebuilt filename:
 				// the id->filename convention must not live in two places.
-				if (rest[0]?.toLowerCase() === "tail") {
-					const id = Number(rest[1]);
-					if (!Number.isInteger(id) || id < 0) {
+				if (parsedTasksArgs.tail !== null) {
+					const id = parsedTasksArgs.tail;
+					if (id === "invalid") {
 						ui?.notify("usage: /agy tasks tail <id>. /agy tasks lists them.", "warning");
 						return;
 					}
@@ -1611,7 +1616,7 @@ if (val === "plan") {
 						);
 					}
 				} else {
-					ui?.notify(`bridge: ${loadConfig().bridgeTools}\nusage: /agy bridge all|mcp|codemode|none\n  all: active pi tools except the core builtins (ACP declares the seven defaults directly; pi 1.x builtin MCP and tool_search tools bridge on both engines). mcp: active pi-mcp-adapter tools, pi 1.x builtin MCP and tool_search tools + skills. codemode: the codemode tool + info/call pair only (pi's codemode tool must be active; without it this behaves like all, minus ACP's direct builtins). none: no pi tools (an active approval gate still runs the listener gate-only).`, "info");
+					ui?.notify(`bridge: ${loadConfig().bridgeTools}\nusage: /agy bridge all|mcp|codemode|none\n  all: active pi tools except the core builtins (ACP declares the seven defaults directly; pi 1.x builtin MCP and tool_search tools are bridged). mcp: active pi-mcp-adapter tools, pi 1.x builtin MCP and tool_search tools + skills. codemode: the codemode tool + info/call pair only (pi's codemode tool must be active; without it this behaves like all, minus ACP's direct builtins). none: no pi tools (an active approval gate still runs the listener gate-only).`, "info");
 				}
 				return;
 			}
@@ -1693,7 +1698,7 @@ async function openAgyPicker(ui: ExtensionUIContext, ctx: AgyCommandCtx): Promis
 			id: "mode",
 			label: "Execution mode",
 			description:
-				"accept-edits: agy applies edits directly. plan: provider turns are REFUSED (the CLI cannot enforce review-only, upstream #1181);Takes effect next turn.",
+				"accept-edits: agy applies edits directly. plan: provider turns are REFUSED (the CLI cannot enforce review-only, upstream #1181). Takes effect next turn.",
 			currentValue: config.mode,
 			values: ["accept-edits", "plan"],
 		},
@@ -1717,7 +1722,7 @@ async function openAgyPicker(ui: ExtensionUIContext, ctx: AgyCommandCtx): Promis
 			id: "bridge",
 			label: "Bridge tools",
 			description:
-				"Which pi tools the MCP bridge exposes to agy. all (default): every pi tool except the core builtins; pi 1.x builtin MCP and tool_search tools ridethe proxied pair, and the builtins (read, ls, grep, find, edit, write, bash) are declared directly so long commands ride the poll machinery. mcp: pi-mcp-adapter tools, pi 1.x builtin MCP and tool_search tools + skills. codemode: the codemode tool + info/call pair only (pi's codemode tool must be active, e.g. --tools codemode). none: no pi tools (an active approval gate still runs the listener gate-only).",
+				"Which pi tools the MCP bridge exposes to agy. all (default): every pi tool except the core builtins; pi 1.x builtin MCP and tool_search tools ride the proxied pair, and the builtins (read, ls, grep, find, edit, write, bash) are declared directly so long commands ride the poll machinery. mcp: pi-mcp-adapter tools, pi 1.x builtin MCP and tool_search tools + skills. codemode: the codemode tool + info/call pair only (pi's codemode tool must be active, e.g. --tools codemode). none: no pi tools (an active approval gate still runs the listener gate-only).",
 			currentValue: config.bridgeTools,
 			values: ["all", "mcp", "codemode", "none"],
 		},

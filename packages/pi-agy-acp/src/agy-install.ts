@@ -77,7 +77,7 @@ export function agyInstallCommand(platform: NodeJS.Platform = process.platform):
 }
 
 export function agyAuthenticationMessage(): string {
-	return "Run `agy` in your terminal and complete the Google sign-in. Restart pi afterwards.";
+	return "Run `agy` in your terminal and complete the Google sign-in, then retry.";
 }
 
 type InstallRunner = (command: AgyInstallCommand, timeoutMs: number) => Promise<{ code: number | null; output: string }>;

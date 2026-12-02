@@ -233,18 +233,54 @@ export interface ExitCleanupOptions {
 	hasHostListener?: (sig: NodeJS.Signals) => boolean;
 }
 
-/** Register best-effort cleanup of this process's bridge config dir on process
- *  exit, returning a disposer that removes the handlers (call from close()).
+/** Every live cleanup, run by the ONE shared exit hook and signal handler.
+ *  A second registration used to see the first one's signal listener as a
+ *  "host listener" and skip its own, so on SIGINT only the first cleanup ran
+ *  and the process died by signal before 'exit' (issue F6). */
+const exitCleanups = new Set<() => void>();
+let exitListener: (() => void) | undefined;
+const signalHandlers = new Map<NodeJS.Signals, () => void>();
+
+function runExitCleanups(): void {
+	for (const cleanup of [...exitCleanups]) {
+		try {
+			cleanup();
+		} catch {
+			/* best effort: one failing cleanup must not skip the rest */
+		}
+	}
+}
+
+/** True for a listener that only forwards the signal to the default action:
+ *  the `signal-exit` package (pulled in by lockfile and atomic-write helpers)
+ *  installs one on SIGINT/SIGTERM, runs ITS exit subscribers, then re-raises
+ *  the signal. It never fires the real 'exit' event, so treating it as a host
+ *  that owns shutdown would leave our cleanup unrun (found live: `pi -p` +
+ *  SIGINT left the pid record and staged home behind). */
+function isPassiveSignalListener(l: unknown): boolean {
+	return typeof l === "function" && /listeners\.length\s*===\s*\w+\.count/.test(String(l));
+}
+
+function removeExitHooks(): void {
+	if (exitListener) process.removeListener("exit", exitListener);
+	exitListener = undefined;
+	for (const [sig, handler] of signalHandlers) process.removeListener(sig, handler);
+	signalHandlers.clear();
+}
+
+/** Register best-effort cleanup of this process on exit, returning a disposer
+ *  (call from close()). All registrations share one 'exit' listener and one
+ *  handler per signal, so every cleanup runs on every path.
  *
  *  - 'exit' is always registered: synchronous, safe, catches process.exit() and
  *    event-loop drain. It does NOT fire on signal death.
- *  - For each signal in `signals` (default SIGINT/SIGTERM) we install a handler
- *    ONLY when the host process has no existing listener for it, so this
- *    extension never interferes with the host's own signal handling (e.g. a TUI
- *    cancel/quit flow). When we do install, we run cleanup then re-raise the
- *    signal so Node's default termination and exit code are preserved. Any
- *    abrupt termination that still bypasses these is swept on the next launch
- *    (sweepStaleBridgeDirs).
+ *  - For each signal in `signals` (default SIGINT/SIGTERM) we install ONE
+ *    handler, and only when the host process has no listener of its own for
+ *    it, so this extension never interferes with the host's own signal
+ *    handling (e.g. a TUI cancel/quit flow). Our handler runs every cleanup
+ *    then re-raises the signal so Node's default termination and exit code are
+ *    preserved. Any abrupt termination that still bypasses these is swept on
+ *    the next launch (sweepStaleBridgeDirs, sweepOrphanAcpProcesses).
  *
  *  `hasHostListener` is injectable so tests can exercise both branches without
  *  depending on which signals the test runtime happens to listen on. */
@@ -253,33 +289,39 @@ export function registerExitCleanup(
 	opts: ExitCleanupOptions = {},
 ): () => void {
 	const signals = opts.signals ?? ["SIGINT", "SIGTERM"];
-	const hasHostListener = opts.hasHostListener ?? ((sig) => process.listenerCount(sig) > 0);
-	const onExit = (): void => cleanup();
-	process.once("exit", onExit);
-
-	const installed: Array<{ sig: NodeJS.Signals; handler: () => void }> = [];
+	// Our own handlers are not "host" listeners.
+	const ours = new Set(signalHandlers.values());
+	const hasHostListener =
+		opts.hasHostListener ??
+		((sig) => process.listeners(sig).some((l) => !ours.has(l as () => void) && !isPassiveSignalListener(l)));
+	exitCleanups.add(cleanup);
+	if (!exitListener) {
+		exitListener = runExitCleanups;
+		process.once("exit", exitListener);
+	}
 	for (const sig of signals) {
-		// Host owns this signal: defer. The exit handler plus next-launch sweep
-		// cover the abrupt-death gap without racing the host's handler.
-		if (hasHostListener(sig)) continue;
+		// Already ours (an earlier registration installed it), or the host owns
+		// the signal: defer. The exit handler plus next-launch sweep cover the
+		// abrupt-death gap without racing the host's handler.
+		if (signalHandlers.has(sig) || hasHostListener(sig)) continue;
 		const handler = (): void => {
-			cleanup();
+			runExitCleanups();
 			process.removeListener(sig, handler);
+			signalHandlers.delete(sig);
 			// Re-raise so default termination runs with the right exit code, BUT
 			// only if no host listener has appeared since install (ours is removed
 			// now, so listenerCount reflects the host). If the host registered
 			// later it already received this delivery alongside us; re-raising
 			// would double-deliver (e.g. triggering a "Ctrl-C twice to quit" path
 			// on the first keypress). When nobody owns it, re-raise safely.
-			if (process.listenerCount(sig) === 0) process.kill(process.pid, sig);
+			if (process.listeners(sig).every(isPassiveSignalListener)) process.kill(process.pid, sig);
 		};
 		process.once(sig, handler);
-		installed.push({ sig, handler });
+		signalHandlers.set(sig, handler);
 	}
-
 	return (): void => {
-		process.removeListener("exit", onExit);
-		for (const { sig, handler } of installed) process.removeListener(sig, handler);
+		exitCleanups.delete(cleanup);
+		if (exitCleanups.size === 0) removeExitHooks();
 	};
 }
 

@@ -158,7 +158,7 @@ const WINDOW_RANK: Record<string, number> = { "5h": 0, weekly: 1 };
 /** Full report text: per group, 5h bucket before weekly (the window users
  *  hit first), name labeled bar with percent and reset time. */
 export function formatAgyQuotaReport(report: AgyQuotaReport, now: Date = new Date()): string {
-	const lines: string[] = ["Antigravity quota (account-level, both engines)"];
+	const lines: string[] = ["Antigravity quota (account-level)"];
 	for (const group of report.groups) {
 		lines.push("", group.name);
 		const buckets = [...group.buckets].sort(

@@ -274,10 +274,13 @@ export class AcpConnection {
 		this.#child = child;
 		if (child.pid) {
 			// The needles guard the startup sweep against pid reuse: the live
-			// command line must still carry the binary name and subcommand.
+			// command line must still carry the binary name and subcommand, and
+			// our staged home when there is one (unique per spawn, so a reused
+			// pid running some other agy never matches).
 			this.#unregister = registerAcpProcess(child.pid, [
 				path.basename(this.#opts.bin),
 				...args.slice(0, 1).filter((a) => !a.startsWith("-")),
+				...(this.#stagedHome ? [this.#stagedHome] : []),
 			]);
 			this.#untrack = trackGroup(child.pid, () => {
 				this.#unregister?.();
@@ -652,13 +655,17 @@ export class AcpConnection {
 		try {
 			if (child.pid && process.platform !== "win32") {
 				process.kill(-child.pid, "SIGTERM");
-				setTimeout(() => {
+				// unref: a quitting pi must not wait on this timer (the exit hook
+				// SIGKILLs a group that is still tracked). Cleared once the child exits.
+				this.#killTimer = setTimeout(() => {
+					this.#killTimer = undefined;
 					try {
 						if (!this.#exited && child.pid) process.kill(-child.pid, "SIGKILL");
 					} catch {
 						/* already gone */
 					}
 				}, 750);
+				this.#killTimer.unref?.();
 			} else {
 				child.kill("SIGTERM");
 			}
@@ -670,6 +677,8 @@ export class AcpConnection {
 	#finish(reason: string, code: number | null = null, signal: NodeJS.Signals | null = null): void {
 		if (this.#exited) return;
 		this.#exited = true;
+		if (this.#killTimer) clearTimeout(this.#killTimer);
+		this.#killTimer = undefined;
 		this.#untrack?.();
 		this.#unregister?.();
 		this.#untrack = this.#unregister = undefined;
@@ -682,6 +691,8 @@ export class AcpConnection {
 		this.#releaseHome();
 		this.#opts.onExit({ code, signal, stderrTail: redactText(this.#stderrTail) });
 	}
+
+	#killTimer: ReturnType<typeof setTimeout> | undefined;
 
 	#releaseHome(): void {
 		if (this.#stagedHome) removeStagedAgyHome(this.#stagedHome);

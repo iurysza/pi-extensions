@@ -103,50 +103,59 @@ const DEADLINE = Date.now() + ${opts.deadlineMs};
 // killed by agy's staged timeout soft-passes (V3), so the script itself must
 // always reach a printed deny.
 const POST_TIMEOUT_MS = Math.min(10_000, ${opts.deadlineMs});
-let body = "";
-process.stdin.setEncoding("utf8");
-for await (const chunk of process.stdin) body += chunk;
-let ticket = "";
-try {
-	const res = await fetch(\`http://127.0.0.1:\${PORT}/approval\`, {
-		method: "POST",
-		headers: { "content-type": "application/json", "x-bridge-token": TOKEN },
-		body,
-		signal: AbortSignal.timeout(POST_TIMEOUT_MS),
-	});
-	const json = await res.json();
-	// Ungated payloads get a terminal decision right on the POST (no park).
-	if (json && typeof json === "object" && typeof json.decision === "string") {
-		console.log(JSON.stringify(json));
-		process.exit(0);
-	}
-	ticket = json?.ticket ?? "";
-} catch {}
-if (!ticket) {
-	console.log(JSON.stringify({ decision: "deny", reason: "approval gate unreachable (bridge down?)" }));
-	process.exit(0);
-}
-while (Date.now() < DEADLINE) {
-	await new Promise((r) => setTimeout(r, 500));
+// An async IIFE, not top-level await: the staged file is a plain .js with no
+// package.json beside it, and Node 22.19 does not detect top-level await there
+// (it throws "Unexpected reserved word"). The hook then exited 1, which agy
+// treats as a soft pass. Never use TLA or import syntax in this script.
+(async () => {
+	let body = "";
+	process.stdin.setEncoding("utf8");
+	for await (const chunk of process.stdin) body += chunk;
+	let ticket = "";
 	try {
-		const res = await fetch(\`http://127.0.0.1:\${PORT}/approval/\${encodeURIComponent(ticket)}\`, {
-			headers: { "x-bridge-token": TOKEN },
-			// Bounded by the remaining park budget: an aborted poll falls through
-			// to the loop condition and lands on the deadline deny.
-			signal: AbortSignal.timeout(Math.max(1, DEADLINE - Date.now())),
+		const res = await fetch(\`http://127.0.0.1:\${PORT}/approval\`, {
+			method: "POST",
+			headers: { "content-type": "application/json", "x-bridge-token": TOKEN },
+			body,
+			signal: AbortSignal.timeout(POST_TIMEOUT_MS),
 		});
 		const json = await res.json();
-		if (json?.status !== "pending") {
-			if (json && typeof json === "object" && typeof json.decision === "string") {
-				console.log(JSON.stringify(json));
-			} else {
-				console.log(JSON.stringify({ decision: "deny", reason: "gate returned no decision" }));
-			}
+		// Ungated payloads get a terminal decision right on the POST (no park).
+		if (json && typeof json === "object" && typeof json.decision === "string") {
+			console.log(JSON.stringify(json));
 			process.exit(0);
 		}
+		ticket = json?.ticket ?? "";
 	} catch {}
-}
-console.log(JSON.stringify({ decision: "deny", reason: "approval gate deadline exceeded" }));
+	if (!ticket) {
+		console.log(JSON.stringify({ decision: "deny", reason: "approval gate unreachable (bridge down?)" }));
+		process.exit(0);
+	}
+	while (Date.now() < DEADLINE) {
+		await new Promise((r) => setTimeout(r, 500));
+		try {
+			const res = await fetch(\`http://127.0.0.1:\${PORT}/approval/\${encodeURIComponent(ticket)}\`, {
+				headers: { "x-bridge-token": TOKEN },
+				// Bounded by the remaining park budget: an aborted poll falls through
+				// to the loop condition and lands on the deadline deny.
+				signal: AbortSignal.timeout(Math.max(1, DEADLINE - Date.now())),
+			});
+			const json = await res.json();
+			if (json?.status !== "pending") {
+				if (json && typeof json === "object" && typeof json.decision === "string") {
+					console.log(JSON.stringify(json));
+				} else {
+					console.log(JSON.stringify({ decision: "deny", reason: "gate returned no decision" }));
+				}
+				process.exit(0);
+			}
+		} catch {}
+	}
+	console.log(JSON.stringify({ decision: "deny", reason: "approval gate deadline exceeded" }));
+})().catch(() => {
+	console.log(JSON.stringify({ decision: "deny", reason: "approval gate hook failed" }));
+	process.exit(0);
+});
 `;
 }
 

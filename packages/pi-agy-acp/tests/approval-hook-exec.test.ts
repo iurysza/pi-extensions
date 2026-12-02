@@ -237,3 +237,12 @@ test("hook execution: deadline with perpetually pending ticket emits fail-closed
 	assert.equal(parsed.decision, "deny");
 	assert.equal(parsed.reason, "approval gate deadline exceeded");
 });
+
+test("hook source compiles as a classic script (no top-level await): Node 22.19 does not detect it", async () => {
+	// The staged file is approval-hook-<pid>.js with no package.json beside it.
+	// Node 26 retries it as ESM and runs top-level await; Node 22.19 throws
+	// "Unexpected reserved word", the hook exits 1 and agy soft-passes the gate.
+	const vm = await import("node:vm");
+	const source = hookScriptSource({ port: 1, token: "t", deadlineMs: 1000 }).replace(/^#!.*\n/, "");
+	assert.doesNotThrow(() => new vm.Script(source), "hook script must be valid CommonJS");
+});

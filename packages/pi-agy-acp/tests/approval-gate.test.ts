@@ -12,6 +12,7 @@ import {
 	GATE_MARKER,
 	MARKER_FIELDS,
 	createShadowTool,
+	gateShadowsNotOwned,
 	mapNativeToShadow,
 	stripMarkerFields,
 	withGateMarkerSchema,
@@ -376,4 +377,31 @@ test("mapNativeToShadow returns null for ungated names and tolerates junk args",
 		shadow: "bash",
 		input: { command: "" },
 	});
+});
+
+test("replay cards never reach the real builtin through a shadow (fail closed)", async () => {
+	// The shadow can win bash/write/edit over tool-presentation. A display-only
+	// replay card routed here would otherwise delegate to base.execute and run
+	// the command a second time.
+	const { base, log } = baseBashTool();
+	const shadow = createShadowTool(base, allow);
+	for (const id of ["agy-replay-1", "cursor-replay-9"]) {
+		await assert.rejects(
+			shadow.execute(id, { command: "rm -rf x" }, undefined, undefined, ctxStub),
+			/refusing to execute replay card/,
+		);
+	}
+	assert.equal(log.length, 0, "the real builtin never ran");
+	// A normal call is untouched.
+	const ok = await shadow.execute("toolu_1", { command: "ls" }, undefined, undefined, ctxStub);
+	assert.match(JSON.stringify(ok.content), /RAN:ls/);
+});
+
+test("gateShadowsNotOwned: only our marker-carrying schemas count as owned", () => {
+	const { base } = baseBashTool();
+	const ours = (name: string) => ({ name, parameters: createShadowTool({ ...base, name }, allow).parameters });
+	const theirs = (name: string) => ({ name, parameters: { type: "object", properties: { command: {} } } });
+	assert.deepEqual(gateShadowsNotOwned([ours("bash"), ours("write"), ours("edit")]), []);
+	assert.deepEqual(gateShadowsNotOwned([theirs("bash"), ours("write"), ours("edit")]), ["bash"]);
+	assert.deepEqual(gateShadowsNotOwned([]), ["bash", "write", "edit"], "a missing tool is not owned");
 });

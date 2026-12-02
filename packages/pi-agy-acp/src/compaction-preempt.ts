@@ -5,25 +5,37 @@
 
 import type { TurnDriver } from "./driver-types.js";
 import type { ToolRoundTrips } from "./provider.js";
+import { isAgyReplayId } from "./replay/map.js";
 
 /** close() cause recorded in the recycle stats and the settled outcome
  *  error, so a preempted turn is identifiable in the file log. */
 export const COMPACTION_PREEMPT_CAUSE = "compaction";
 
 const DEFAULT_CLOSE_TIMEOUT_MS = 5_000;
+/** How long compaction waits for a live turn whose only parks are replay
+ *  cards. Long enough for a normal native step; a stuck turn is closed. */
+const DEFAULT_SETTLE_TIMEOUT_MS = 60_000;
 
 export interface PreemptOpts {
 	/** Bounds driver.close(): a stuck child teardown must not stall pi's
 	 *  compaction flow, which awaits this handler. */
 	closeTimeoutMs?: number;
+	/** Bounds the wait for a live turn that is parked on replay cards only. */
+	settleTimeoutMs?: number;
 	log?: (msg: string, data?: unknown, level?: "debug" | "info" | "warn" | "error") => void;
 }
 
 /** True when the active turn is waiting on pi: any pending park that is not
  *  an escalated bridge call (approvals and native rt round-trips included -
- *  all of them settle only via a pi toolResult). */
+ *  all of them settle only via a pi toolResult). Replay cards do not count:
+ *  they are display-only records and agy keeps working while pi shows them. */
 export function turnBlockedOnPi(roundTrips: ToolRoundTrips): boolean {
-	return roundTrips.pendingIds.some((id) => !roundTrips.poll(id));
+	return roundTrips.pendingIds.some((id) => !isAgyReplayId(id) && !roundTrips.poll(id));
+}
+
+/** True when replay cards are the only thing parked (agy is still working). */
+function parkedOnReplayOnly(roundTrips: ToolRoundTrips): boolean {
+	return roundTrips.pendingIds.some((id) => isAgyReplayId(id)) && !turnBlockedOnPi(roundTrips);
 }
 
 /** Close the pi-blocked parked turn so the compaction summarizer can
@@ -36,8 +48,30 @@ export async function preemptParkedTurnForCompaction(
 	roundTrips: ToolRoundTrips,
 	opts: PreemptOpts = {},
 ): Promise<boolean> {
-	if (!driver.activeHandle || !turnBlockedOnPi(roundTrips)) return false;
+	const live = driver.activeHandle;
+	if (!live) return false;
 	const log = opts.log;
+	if (!turnBlockedOnPi(roundTrips)) {
+		if (!parkedOnReplayOnly(roundTrips)) return false;
+		// agy is mid-work and only showing cards: killing it would discard the
+		// running command. Wait (bounded) for the turn to settle; the replay
+		// continuation or the next pass then consumes the cards.
+		const settleMs = opts.settleTimeoutMs ?? DEFAULT_SETTLE_TIMEOUT_MS;
+		let waitTimer: ReturnType<typeof setTimeout> | undefined;
+		const waited = await Promise.race([
+			live.outcome.then(() => "settled" as const, () => "settled" as const),
+			new Promise<"timeout">((resolve) => {
+				waitTimer = setTimeout(() => resolve("timeout"), settleMs);
+				waitTimer.unref?.();
+			}),
+		]);
+		if (waitTimer) clearTimeout(waitTimer);
+		if (waited === "settled") {
+			log?.("compaction-waited-for-turn", { settleMs }, "info");
+			return false;
+		}
+		log?.("compaction-wait-timeout", { settleMs }, "warn");
+	}
 	const closeTimeoutMs = opts.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS;
 	// Both engines settle the active turn inside close("recycle") and stay
 	// usable for the summarizer's fresh dispatch. The race bounds a hung
