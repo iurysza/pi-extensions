@@ -21,7 +21,7 @@ test("Windows uses the official PowerShell installer", () => {
 	});
 });
 
-test("installer success tells the user to authenticate agy and restart", async () => {
+test("installer success tells the user to authenticate agy", async () => {
 	let seen: unknown;
 	const result = await installAgyCli({
 		platform: "linux",
@@ -35,7 +35,7 @@ test("installer success tells the user to authenticate agy and restart", async (
 	assert.deepEqual(result, { ok: true, output: "installed" });
 	assert.match(agyAuthenticationMessage(), /Run `agy`/);
 	assert.match(agyAuthenticationMessage(), /Google sign-in/);
-	assert.match(agyAuthenticationMessage(), /[Rr]estart pi/);
+	assert.doesNotMatch(agyAuthenticationMessage(), /[Rr]estart pi/, "the next turn spawns a fresh agy; no pi restart needed");
 });
 
 test("installer failure is visible and includes bounded output", async () => {
