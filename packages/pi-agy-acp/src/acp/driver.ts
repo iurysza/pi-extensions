@@ -197,6 +197,10 @@ export class AcpDriver implements TurnDriver {
 		return this.#state;
 	}
 
+	get turnAborted(): boolean {
+		return this.#active?.aborted === true;
+	}
+
 	get activeHandle(): TurnHandle | null {
 		const t = this.#active;
 		return t && !t.closed ? this.#makeHandle(t) : null;

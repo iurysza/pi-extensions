@@ -141,14 +141,22 @@ const EXIT_TERM_WAIT_MS = 1500;
 
 /** True once the process is gone or only a zombie (we are its parent and the
  *  event loop is not running, so nobody reaps it before we exit). */
-function serverGone(pid: number): boolean {
+export function serverGone(
+	pid: number,
+	run: (pid: number) => { status: number | null; stdout?: string | null; error?: Error } = (p) =>
+		spawnSync("ps", ["-o", "stat=", "-p", String(p)], { encoding: "utf8", timeout: 500 }),
+): boolean {
 	try {
 		process.kill(pid, 0);
 	} catch {
 		return true;
 	}
 	try {
-		const r = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8", timeout: 500 });
+		const r = run(pid);
+		// A ps that did not run (missing binary, timeout) proves nothing: the
+		// process answered kill(0), so it is still there. Only a ps that ran
+		// and found nothing, or a zombie, counts as gone.
+		if (r.error || r.status === null) return false;
 		const stat = (r.stdout ?? "").trim();
 		return r.status !== 0 || stat === "" || stat.startsWith("Z");
 	} catch {

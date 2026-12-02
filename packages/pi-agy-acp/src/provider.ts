@@ -17,7 +17,7 @@
 // We do NOT emit toolCall blocks: agy runs its OWN closed tool loop, so there
 // is no toolUse stopReason and no tool-result delivery path back to pi.
 
-import { FAIL_REASON_ABORTED } from "./park-reasons.js";
+import { FAIL_REASON_ABORTED, FAIL_REASON_DISCONNECTED } from "./park-reasons.js";
 import {
 	createAssistantMessageEventStream,
 	getCurrentSystemPrompt,
@@ -1289,7 +1289,9 @@ export class ToolRoundTrips {
 			const timer = setTimeout(() => {
 				this.#fail(callId, `pi tool round-trip timed out after ${BRIDGE_TIMEOUT_MS / 1000}s`);
 			}, BRIDGE_TIMEOUT_MS);
-			const onAbort = () => this.#fail(callId, FAIL_REASON_ABORTED);
+			// Routine only when the turn really aborted; a drop agy did on its own warns.
+			const onAbort = () =>
+				this.#fail(callId, this.#getDriver().turnAborted === true ? FAIL_REASON_ABORTED : FAIL_REASON_DISCONNECTED);
 			signal.addEventListener("abort", onAbort, { once: true });
 			const entry: PendingRoundTrip = { kind: "bridge", name, resolve, reject, timer, onAbort, signal };
 			const escalateAfterMs = typeof this.#escalateAfterMs === "function" ? this.#escalateAfterMs(name) : this.#escalateAfterMs;
