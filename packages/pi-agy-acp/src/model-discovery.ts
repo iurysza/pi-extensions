@@ -235,6 +235,18 @@ export async function discoverAgyCatalogViaAcp(options: AcpDiscoveryOptions): Pr
 
 	proc.stdout?.setEncoding("utf8");
 	proc.stderr?.setEncoding("utf8");
+	// Pipe failures (e.g. EPIPE when agy exits before stdin flushes) arrive
+	// asynchronously as 'error' events on proc.stdin. Without this listener
+	// Node throws an uncaught exception and crashes Pi.
+	proc.stdin?.on("error", (err) => {
+		rejectAll(err instanceof Error ? err : new Error(String(err)));
+	});
+	proc.stdout?.on("error", (err) => {
+		rejectAll(err instanceof Error ? err : new Error(String(err)));
+	});
+	proc.stderr?.on("error", () => {
+		/* best effort */
+	});
 	proc.stderr?.on("data", (chunk: string) => {
 		stderrTail = (stderrTail + chunk).slice(-4096);
 	});
@@ -296,7 +308,9 @@ export async function discoverAgyCatalogViaAcp(options: AcpDiscoveryOptions): Pr
 
 	const request = (method: string, params: Record<string, unknown>, reqTimeoutMs: number): Promise<unknown> => {
 		if (options.signal?.aborted) return Promise.reject(makeAbortError());
-		if (closed) return Promise.reject(new Error(`agy acp already exited before ${method}`));
+		if (closed || !proc.stdin || proc.stdin.destroyed || !proc.stdin.writable) {
+			return Promise.reject(new Error(`agy acp already exited before ${method}`));
+		}
 		const id = nextId++;
 		return new Promise<unknown>((resolve, reject) => {
 			const timer = setTimeout(() => {
@@ -306,7 +320,14 @@ export async function discoverAgyCatalogViaAcp(options: AcpDiscoveryOptions): Pr
 			timer.unref();
 			pending.set(id, { method, resolve, reject, timer });
 			try {
-				proc.stdin?.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+				proc.stdin!.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`, (writeErr) => {
+					if (!writeErr) return;
+					const req = pending.get(id);
+					if (!req) return;
+					pending.delete(id);
+					clearTimeout(req.timer);
+					req.reject(writeErr);
+				});
 			} catch (err) {
 				pending.delete(id);
 				clearTimeout(timer);

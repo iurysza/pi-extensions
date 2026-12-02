@@ -664,3 +664,37 @@ test("Fable discovery nit & N8 cold bound: neutral temp cwd, real Pi VERSION, pi
 	assert.equal(observedTimeout, DEFAULT_COLD_DISCOVERY_TIMEOUT_MS);
 	assert.equal(DEFAULT_COLD_DISCOVERY_TIMEOUT_MS, 4_000);
 });
+
+test("CI EPIPE regression: fake agy that exits immediately before stdin write rejects cleanly with zero unhandled errors", async () => {
+	const dir = tempDir("agy-epipe-");
+	const fastExitBin = path.join(dir, "agy");
+	// Mimics gate-session's stub binary that prints a version string and exits immediately
+	// without reading stdin, triggering an async EPIPE on proc.stdin.write.
+	fs.writeFileSync(fastExitBin, "#!/bin/sh\necho 1.5.21\nexit 0\n", { mode: 0o755 });
+
+	const uncaught: unknown[] = [];
+	const onUncaught = (err: unknown) => uncaught.push(err);
+	process.on("uncaughtException", onUncaught);
+	try {
+		// Run several times in parallel + sequentially to exercise the EPIPE timing window.
+		await Promise.all(
+			Array.from({ length: 12 }, () =>
+				assert.rejects(
+					() =>
+						discoverAgyCatalogViaAcp({
+							binary: fastExitBin,
+							binArgs: ["acp", "--stdio"],
+							timeoutMs: 3_000,
+						}),
+					(err: unknown) => err instanceof Error,
+				),
+			),
+		);
+		// Let any async stream error events drain.
+		await new Promise((r) => setTimeout(r, 50));
+		assert.deepEqual(uncaught, [], "fast-exiting agy must never emit an uncaught EPIPE exception");
+	} finally {
+		process.off("uncaughtException", onUncaught);
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});

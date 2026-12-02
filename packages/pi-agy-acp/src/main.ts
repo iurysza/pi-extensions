@@ -1518,7 +1518,9 @@ if (val === "plan") {
 						ui?.notify(`no file-open handler for ${process.platform}; the file is at ${artifact.absolutePath}`, "warning");
 						return;
 					}
-					spawn(openCmd.cmd, [artifact.absolutePath], { detached: true, stdio: "ignore", shell: false }).unref();
+					const opener = spawn(openCmd.cmd, [artifact.absolutePath], { detached: true, stdio: "ignore", shell: false });
+					opener.on("error", () => {});
+					opener.unref();
 					ui?.notify(`opened ${artifact.name}`, "info");
 					return;
 				}
@@ -1548,7 +1550,9 @@ if (val === "plan") {
 							ui.notify(`no file-open handler for ${process.platform}.`, "warning");
 							continue;
 						}
-						spawn(openCmd.cmd, [action.artifact.absolutePath], { detached: true, stdio: "ignore", shell: false }).unref();
+						const opener = spawn(openCmd.cmd, [action.artifact.absolutePath], { detached: true, stdio: "ignore", shell: false });
+						opener.on("error", () => {});
+						opener.unref();
 					}
 					break;
 				}
