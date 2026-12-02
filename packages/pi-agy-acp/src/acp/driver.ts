@@ -85,6 +85,9 @@ export interface AcpDriverOptions {
 	/** Advanced: transparently retry session/new once on timeout while the
 	 *  connection is still alive. Default false. */
 	sessionRetryOnTimeout?: boolean | (() => boolean);
+	/** Longest silence tolerated while a native tool card is open (default 30
+	 *  min): a build can be quiet for long, a hung agy must still time out. */
+	openToolIdleCeilingMs?: number;
 	log?: (msg: string, data?: unknown) => void;
 }
 
@@ -668,9 +671,8 @@ export class AcpDriver implements TurnDriver {
 				const entry = { name: mapped.name, args: mapped.args, diff: mapped.diff, mcpServer: mapped.mcpServer };
 				turn.toolCalls.set(mapped.toolCallId, entry);
 				// A native tool can run silently for longer than the inactivity
-				// budget (builds, installs). Pause the stall guard while one is
-				// open; the overall deadline still bounds the turn.
-				this.#clearIdle(turn);
+				// budget (builds, installs): re-arm with the long open-tool ceiling.
+				this.#armIdle(turn);
 				this.#emit(turn, { type: "tool_start", name: mapped.name, args: mapped.args, mcpServer: mapped.mcpServer, toolCallId: mapped.toolCallId, frame: mapped.frame });
 				return;
 			}
@@ -969,10 +971,13 @@ export class AcpDriver implements TurnDriver {
 	#armIdle(turn: ActiveTurn): void {
 		if (turn.idleTimer) clearTimeout(turn.idleTimer);
 		if (turn.parks > 0) return; // parked: idle timer resumes on unpark
-		if (turn.toolCalls.size > 0) return; // a native tool is open: re-armed when the last one ends
-		const idleMs = this.#idleBudgetMs(turn);
+		let idleMs = this.#idleBudgetMs(turn);
 		// 0 disables the stall guard (config inactivityTimeoutMin: 0).
 		if (idleMs <= 0) return;
+		// A native tool is open: silence is expected, so allow a long ceiling
+		// instead of the normal budget. Re-armed with the normal one when the last
+		// tool ends.
+		if (turn.toolCalls.size > 0) idleMs = Math.max(idleMs, this.#opts.openToolIdleCeilingMs ?? 30 * 60_000);
 		turn.idleTimer = setTimeout(() => {
 			if (turn.closed) return;
 			this.#log("stall", { sessionId: turn.sessionId });

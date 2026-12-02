@@ -122,13 +122,19 @@ describe("sweepOrphanAcpProcesses", () => {
 /** Run a throwaway host that starts a connection to a server that IGNORES
  *  stdin EOF and SIGTERM, prints the server pid, then ends the way the test
  *  asks. Returns the server pid and the host exit info. */
-async function runHost(ending: "exit" | "sigterm" | "sigkill"): Promise<{ serverPid: number; hostExit: Promise<void>; pidDir: string }> {
+async function runHost(
+	ending: "exit" | "sigterm" | "sigkill" | "sigint",
+	withCommand = false,
+): Promise<{ serverPid: number; commandPid: number; hostExit: Promise<void>; pidDir: string; homeDir: string }> {
 	const dir = tmp();
+	const commandFile = path.join(dir, "command.pid");
 	const script = `
+		// tsx installs its own SIGINT listener; drop it first so the shared exit handler decides.
+		${ending === "sigint" ? 'process.removeAllListeners("SIGINT");' : ""}
 		const { AcpConnection } = await import(${JSON.stringify(CONN)});
 		const conn = new AcpConnection({
 			cwd: ${JSON.stringify(dir)}, bin: process.execPath, binArgs: [${JSON.stringify(FAKE)}],
-			extraEnv: { STAB_IGNORE_EOF: "1" },
+			extraEnv: ${withCommand ? `{ STAB_CHILD_FILE: ${JSON.stringify(commandFile)} }` : `{ STAB_IGNORE_EOF: "1" }`},
 			log: () => {}, onUpdate: () => {}, onExit: () => {},
 		});
 		await conn.start();
@@ -164,20 +170,58 @@ async function runHost(ending: "exit" | "sigterm" | "sigkill"): Promise<{ server
 	});
 	const hostExit = new Promise<void>((resolve) => host.once("exit", () => resolve()));
 	if (ending === "sigterm") host.kill("SIGTERM");
+	if (ending === "sigint") host.kill("SIGINT");
 	if (ending === "sigkill") host.kill("SIGKILL");
-	return { serverPid, hostExit, pidDir: path.join(dir, "agent", "pi-agy-acp", "acp-pids") };
+	const commandPid = withCommand ? Number(fs.readFileSync(commandFile, "utf8")) : 0;
+	if (commandPid) {
+		cleanup.push(() => {
+			try {
+				process.kill(-commandPid, "SIGKILL");
+			} catch {
+				/* gone */
+			}
+		});
+	}
+	return {
+		serverPid,
+		commandPid,
+		hostExit,
+		pidDir: path.join(dir, "agent", "pi-agy-acp", "acp-pids"),
+		homeDir: path.join(dir, "agent", "pi-agy-acp", "acp-homes"),
+	};
 }
 
 describe("exit hook (the server never outlives a pi that ends on its own terms)", () => {
-	test("normal process exit takes the server's process group down", async () => {
-		const { serverPid, hostExit, pidDir } = await runHost("exit");
+	test("normal process exit stops the server and removes its pid record", async () => {
+		const { serverPid, hostExit, pidDir } = await runHost("exit", true);
 		await hostExit;
 		await until(() => !alive(serverPid), 3000);
 		assert.deepEqual(fs.readdirSync(pidDir), [], "the pid record goes with the server");
 	}, 30_000);
 
+	test("a server that ignores SIGTERM keeps its pid record for the next start's sweep", async () => {
+		const { serverPid, hostExit, pidDir } = await runHost("exit"); // ignores EOF and SIGTERM
+		await hostExit;
+		assert.equal(alive(serverPid), true, "no SIGKILL: agy is never given a stranded command");
+		assert.equal(fs.readdirSync(pidDir).length, 1, "the record stays so the sweep can find it");
+	}, 30_000);
+
+	// G1: agy runs native commands in their OWN process group. SIGKILLing agy's
+	// group cannot stop them, so the command is orphaned (ppid 1). The hook must
+	// ask agy to stop (SIGTERM) and let it reap its own children.
+	for (const ending of ["exit", "sigint"] as const) {
+		test(`${ending}: agy stops its native command, nothing is orphaned and the files go`, async () => {
+			const { serverPid, commandPid, hostExit, pidDir, homeDir } = await runHost(ending, true);
+			assert.equal(alive(commandPid), true, "the native command runs");
+			await hostExit;
+			await until(() => !alive(serverPid) && !alive(commandPid), 4000);
+			assert.deepEqual(fs.existsSync(pidDir) ? fs.readdirSync(pidDir) : [], [], "pid record removed once agy is gone");
+			assert.deepEqual(fs.existsSync(homeDir) ? fs.readdirSync(homeDir) : [], [], "staged home removed");
+		}, 30_000);
+	}
+
 	test("SIGTERM handled by the host (pi shutdown path) takes the server's process group down", async () => {
-		const { serverPid, hostExit } = await runHost("sigterm");
+		const { serverPid, hostExit } = await runHost("sigterm", true);
 		await hostExit;
 		await until(() => !alive(serverPid), 3000);
 	}, 30_000);

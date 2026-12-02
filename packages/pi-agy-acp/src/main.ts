@@ -69,6 +69,7 @@ import { spawn } from "node:child_process";
 import { fetchAgyQuota, formatAgyQuotaReport } from "./usage.js";
 import { artifactOpenCommand, listAgyArtifacts } from "./artifacts.js";
 import { showArtifactsBrowser } from "./artifacts-ui.js";
+import { FAIL_REASON_SHUTDOWN, FAIL_REASON_TURN_END, isRoutineParkReason } from "./park-reasons.js";
 import { warnToastText } from "./warn-toast.js";
 import { listAgyTasks, parseTasksArgs, tailAgyTaskLog } from "./tasks.js";
 import { showTasksBrowser } from "./tasks-ui.js";
@@ -142,8 +143,9 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	// failAll reasons the bridge treats as routine (turn end / shutdown
 	// sweep), not faults. Shared by the emitters below and the mcpLog
 	// classifier so the substring match cannot drift from the text.
-	const FAIL_REASON_TURN_END = "antigravity turn ended with an unresolved pi tool call";
-	const FAIL_REASON_SHUTDOWN = "antigravity session shut down";
+	/** A park that fails because the turn ended, the session shut down or the user
+	 *  aborted is routine, not a fault: debug tier, no toast. */
+	const isRoutinePark = (d: unknown): boolean => isRoutineParkReason(String((d as { reason?: unknown } | undefined)?.reason ?? ""));
 
 	// Daily file log: every sink below feeds <configRoot>/extensions-data/
 	// iurysza/pi-agy-acp/logs/<YYYY-MM-DD>.ndjson, where
@@ -279,7 +281,7 @@ const activeDriver = (): TurnDriver => acpDriver;
 			fileLog.log(
 				s,
 				d,
-				level ?? (s === "round-trip-fail" ? "warn" : "debug"),
+				level ?? (s === "round-trip-fail" ? (isRoutinePark(d) ? "debug" : "warn") : "debug"),
 			),
 		// Delegation tools hold the sync window 120s (issue #6); config adds
 		// extra long-running names, re-read per call so edits apply live.
@@ -420,22 +422,26 @@ acpDriver.onTurnEnd = onTurnEnd;
 			}
 			return { input, output, cacheRead, calls: usageByMessage.size };
 		};
+		// Read once per agent run: config is re-read from disk on every loadConfig(),
+		// and message_update fires per streamed delta.
+		let usageEstimateOn = true;
 		pi.on("agent_start", () => {
 			usageTurnStart = usageSums();
+			usageEstimateOn = loadConfig().acp.usageEstimate !== "off";
 		});
 		pi.on("message_update", (event, ctx) => {
-			if (!ctx.hasUI || event.message.role !== "assistant" ||event.message.provider !== "agy" || loadConfig().acp.usageEstimate === "off") return;
+			if (!ctx.hasUI || event.message.role !== "assistant" || event.message.provider !== "agy" || !usageEstimateOn) return;
 			const { input, output, cacheRead } = event.message.usage;
 			// AssistantMessage carries no id; the request-start timestamp is the
 			// per-inference key and is stable across streaming updates.
 			usageByMessage.set(event.message.timestamp, { input, output, cacheRead });
+			// Per-turn token chatter in the footer is debug detail (N12); the same
+			// numbers go to the file log at turn end. Checked before any formatting.
+			if (!["1", "true", "on"].includes((process.env.AGY_DEBUG ?? "").toLowerCase())) return;
 			const sums = usageSums();
 			const cacheBase = sums.input + sums.cacheRead;
 			const cachePct = cacheBase > 0 ? Math.round((sums.cacheRead / cacheBase) * 100) : 0;
 			const status = ctx.ui.theme.fg("dim", `ACP ≈ ${input} in / ${output} out · cache ${cachePct}% · ${sums.calls} calls`);
-			// Per-turn token chatter in the footer is debug detail (N12); the same
-			// numbers go to the file log at turn end.
-			if (!["1", "true", "on"].includes((process.env.AGY_DEBUG ?? "").toLowerCase())) return;
 			if (status !== lastUsageStatus) {
 				lastUsageStatus = status;
 				ctx.ui.setStatus("agy-usage", status);
@@ -609,7 +615,11 @@ acpDriver.onTurnEnd = onTurnEnd;
 	// digest re-delivers pi-side context into it. UI only.
 	pi.on("model_select", (event, ctx) => {
 		if (event.model?.provider === "agy" || event.model?.api === "agy-bridge") {
-			void ensureAgyRuntime(ctx as unknown as AgySessionContext);
+			ensureAgyRuntime(ctx as unknown as AgySessionContext).catch((err) => {
+				// A throw while activating (e.g. staging the gate) must not become an
+				// unhandled rejection; the turn path retries and surfaces it.
+				fileLog.log("runtime-activation-failed", { error: err instanceof Error ? err.message : String(err) }, "error");
+			});
 		}
 		try {
 			const msg = handoffToast({
@@ -837,7 +847,7 @@ const floor = MIN_AGY_ACP_VERSION;
 			const detail = (d as { msg?: string } | undefined)?.msg ?? "";
 			const routineAbort =
 				s === "call-tool-fail" &&
-				(detail.includes(FAIL_REASON_TURN_END) || detail.includes(FAIL_REASON_SHUTDOWN));
+				isRoutineParkReason(detail);
 			const level = !failures.has(s)
 				? s === "call-tool" || s === "call-tool-ok"
 					? "info"
@@ -877,7 +887,15 @@ sweepStaleBridgeDirs();
 		const gateMode = resolveGateMode(loadConfig().approvals.gateMode, detectPermissionGateExtensions());
 		if (mcpHandle) return; // already running (reload re-fires session_start)
 		gateUnavailable = gateMode === "off" ? undefined : "approval gate not staged yet";
-		if (bridgeMode === "none" && gateMode === "off") return; // user opted out
+		if (bridgeMode === "none" && gateMode === "off") {
+			// User opted out of both. A previous session in this process may have
+			// had the gate on: drop its flag and its staged hooks so the next
+			// agy acp does not install a hook that no listener answers (M4).
+			gateActive = false;
+			const unstaged = removeGateHooks();
+			if (unstaged.wrote) fileLog.log("approval-unstaged", unstaged, "info");
+			return;
+		}
 		// pi loads project skill locations only after the project is trusted;
 		// mirror that gate. Global skill dirs are always scanned.
 		const skills: SkillLite[] = scanSkills(
@@ -1149,6 +1167,12 @@ if (mode !== "off") {
 		agyRuntimeReady = false;
 		agyRuntimePromise = null;
 		lastSessionCtx = null;
+		// Gate state belongs to the session. /new, /resume and /fork re-run
+		// activation, which sets it again; a stale flag would keep a hook staged
+		// for a listener that is gone (M4).
+		gateActive = false;
+		gateUnavailable = undefined;
+		roundTrips.approvalPark = undefined;
 		const h = mcpHandle;
 		mcpHandle = null;
 		try {
@@ -1169,6 +1193,8 @@ await acpDriver.close("recycle", "session shutdown");
 			// to leave tears down the shared listener and per-realm artifacts.
 			await realmSession?.leave();
 			realmSession = null;
+			// Writes are queued fire-and-forget; a fast exit must not leave an empty file.
+			await fileLog.flush();
 		}
 	});
 }
@@ -1237,7 +1263,7 @@ function statusText(ctx: AgyCommandCtx): string {
 		`  sessions:      ${ctx.store.size} bound`,
 		`  config:        ${configPath()}`,
 		"",
-		"Subcommands: /agy refresh, /agy auth, /agy auth-manual, /agy mode plan|accept-edits, /agy readonly on|off, /agy permissions on|off, /agy subagents, /agy quota, /agy artifacts [open <n|name>], /agy tasks [tail <id>], /agy bridge all|mcp|codemode|none,/agy tools [hide|show <name>|reset], /agy digest on|off, /agy system-prompt on|off,/agy timeout <1-1440|off>, /agy clear, /agy doctor",
+		"Subcommands: /agy refresh, /agy auth, /agy auth-manual, /agy mode plan|accept-edits, /agy readonly on|off, /agy permissions on|off, /agy subagents, /agy quota, /agy artifacts [open <n|name>], /agy tasks [tail <id>], /agy bridge all|mcp|codemode|none, /agy tools [hide|show <name>|reset], /agy digest on|off, /agy system-prompt on|off, /agy timeout <1-1440|off>, /agy clear, /agy doctor",
 	].join("\n");
 }
 

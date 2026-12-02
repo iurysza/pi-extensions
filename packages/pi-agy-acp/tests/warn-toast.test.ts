@@ -19,10 +19,12 @@ test("deliberate aborts, connection exits and models-auth never toast", () => {
 
 test("user-facing warns keep their text", () => {
 	assert.match(warnToastText("round-trip-fail", { name: "AskClaude", reason: "timeout" })!, /AskClaude \(timeout\)/);
-	assert.match(warnToastText("stall:idle", {})!, /stalled/);
-	assert.match(warnToastText("timeout:turn", {})!, /timed out/);
-	assert.match(warnToastText("exit:1", {})!, /exited unexpectedly/);
-	assert.equal(warnToastText("exit:0", {}), undefined);
+	// The names the ACP driver really logs (acp/driver.ts: "stall", "timeout").
+	assert.match(warnToastText("stall", {})!, /stalled/);
+	assert.match(warnToastText("timeout", {})!, /timed out/);
+	// Process exits never toast: the turn's own error block carries them.
+	assert.equal(warnToastText("exit", { code: 1 }), undefined);
+	assert.equal(warnToastText("connection-exited", { code: 1 }), undefined);
 	assert.match(warnToastText("turn-error", { reason: "boom" })!, /boom/);
 	assert.ok(warnToastText("auth-required", {}));
 });

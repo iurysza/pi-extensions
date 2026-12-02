@@ -196,3 +196,30 @@ test("gate startup: our shadows loaded first own the names, so the gate activate
 		await session.shutdown();
 	}
 });
+
+test("gate state does not outlive the session: gate on, then /new with the gate and the bridge off (M4)", { timeout: 40000 }, async () => {
+	const { gateHooksStaged } = await import("../src/approval-hook.js");
+	const session = await startSession({ bridgeTools: "none", approvals: { gateMode: "shadow", mode: "allow" } }, {});
+	try {
+		assert.equal(gateHooksStaged(), true, "gate on stages the hook");
+		await session.restart({ bridgeTools: "none", approvals: { gateMode: "off" } });
+		assert.equal(gateHooksStaged(), false, "gate off removes the staged hook, even with the bridge off");
+		// Nothing says the gate is required or pending any more.
+		const text = await turnError(session);
+		assert.doesNotMatch(text, /approval gate is required but not active/);
+	} finally {
+		await session.shutdown();
+	}
+});
+
+test("gate unavailability is cleared by session_shutdown (M4)", { timeout: 40000 }, async () => {
+	const session = await startSession(gateOn, {}, { foreignTools: ["bash", "write", "edit"] });
+	try {
+		assert.match(await turnError(session), /approval gate is required but not active/, "refused while the session is live");
+		await session.endSession();
+		// The provider now refuses earlier ("no live session"), never with the stale gate refusal.
+		assert.doesNotMatch(await turnError(session), /approval gate is required but not active/, "stale flag cleared");
+	} finally {
+		await session.shutdown();
+	}
+});
