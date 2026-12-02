@@ -15,7 +15,10 @@
 //
 // Env: STAB_LOG (jsonl of every client message with the server pid),
 //      STAB_LOAD=ok|fail (session/load result for ids this process never saw),
-//      STAB_IGNORE_EOF=1 (keep running after stdin closes; ignores SIGTERM too).
+//      STAB_IGNORE_EOF=1 (keep running after stdin closes; ignores SIGTERM too),
+//      STAB_CHILD_FILE=<path> (start a native command in its OWN process group,
+//      write its pid there; like real agy, SIGTERM and stdin EOF stop it and exit,
+//      SIGKILL cannot, so the command is orphaned).
 //
 // session/load of a known id replays nothing; real agy replays history before
 // the response, which the driver suppresses and other tests already cover.
@@ -33,6 +36,23 @@ let permWaiting = null;
 if (process.env.STAB_IGNORE_EOF === "1") {
 	process.on("SIGTERM", () => {});
 	setInterval(() => {}, 1000);
+}
+
+if (process.env.STAB_CHILD_FILE) {
+	const { spawn } = await import("node:child_process");
+	const cmd = spawn("sleep", ["300"], { detached: true, stdio: "ignore" });
+	cmd.unref();
+	fs.writeFileSync(process.env.STAB_CHILD_FILE, String(cmd.pid));
+	const reap = () => {
+		try {
+			process.kill(-cmd.pid, "SIGKILL");
+		} catch {
+			/* gone */
+		}
+		process.exit(0);
+	};
+	process.on("SIGTERM", reap);
+	process.stdin.on("end", reap);
 }
 
 function log(obj) {

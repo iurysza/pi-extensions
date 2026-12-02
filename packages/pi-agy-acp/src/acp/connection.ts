@@ -14,7 +14,7 @@
 //   - mcpServers entries: {name, type:"http", url, headers:[]} — headers is a
 //     LIST; a dead URL is accepted at session time (lazy connect)
 
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import path from "node:path";
 import { frameCarriesUsage } from "./events.js";
 import type { AgyUsage } from "../driver-types.js";
@@ -129,35 +129,85 @@ function permissionToolIdentity(params: AcpPermissionRequest | undefined): Recor
 
 
 /** Process groups of every live server this process spawned. A synchronous
- *  exit hook takes them down so a pi that quits (or is told to by a signal it
+ *  exit hook asks them to stop so a pi that quits (or is told to by a signal it
  *  does not handle itself) never leaves an agy tree behind. A SIGKILLed pi
  *  cannot run this; agy then exits on its own when its stdin closes, and the
  *  startup sweep (process-registry.ts) covers a server that does not. */
 const liveGroups = new Map<number, () => void>();
 let disposeExitHook: (() => void) | undefined;
 
-/** Exit hook: SIGKILL every live group, then run its cleanup (pid record,
- *  staged home). A normal quit gets here before the exit events of the servers
- *  that close() just SIGTERMed, so this is also what tidies up after them. */
-function killLiveGroupsSync(): void {
-	for (const [pid, cleanup] of liveGroups) {
+/** How long the exit hook waits for agy to go after SIGTERM. */
+const EXIT_TERM_WAIT_MS = 1500;
+
+/** True once the process is gone or only a zombie (we are its parent and the
+ *  event loop is not running, so nobody reaps it before we exit). */
+function serverGone(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+	} catch {
+		return true;
+	}
+	try {
+		const r = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8", timeout: 500 });
+		const stat = (r.stdout ?? "").trim();
+		return r.status !== 0 || stat === "" || stat.startsWith("Z");
+	} catch {
+		return false;
+	}
+}
+
+/** Exit hook: SIGTERM every live group, then tidy up the ones that went.
+ *
+ *  NOT SIGKILL: agy starts each native command in its own process group and
+ *  stops it itself when it gets SIGTERM or sees stdin close. SIGKILL gives agy
+ *  no chance to, and the command is orphaned with ppid 1 (G1: a dev server
+ *  would keep its port forever). A server that is still there after the wait
+ *  keeps its pid record and staged home, so the next start's sweep finds it. */
+function terminateLiveGroupsSync(): void {
+	const pending = new Map(liveGroups);
+	liveGroups.clear();
+	if (process.platform === "win32") {
+		for (const [pid, cleanup] of pending) {
+			try {
+				process.kill(pid, "SIGTERM");
+			} catch {
+				/* already gone */
+			}
+			try {
+				cleanup();
+			} catch {
+				/* best effort */
+			}
+		}
+		return;
+	}
+	for (const pid of pending.keys()) {
 		try {
-			process.kill(process.platform === "win32" ? pid : -pid, "SIGKILL");
+			process.kill(-pid, "SIGTERM");
 		} catch {
 			/* already gone */
 		}
-		try {
-			cleanup();
-		} catch {
-			/* best effort */
-		}
 	}
-	liveGroups.clear();
+	const sleeper = new Int32Array(new SharedArrayBuffer(4));
+	const deadline = Date.now() + EXIT_TERM_WAIT_MS;
+	for (;;) {
+		for (const [pid, cleanup] of pending) {
+			if (!serverGone(pid)) continue;
+			pending.delete(pid);
+			try {
+				cleanup();
+			} catch {
+				/* best effort */
+			}
+		}
+		if (pending.size === 0 || Date.now() >= deadline) return;
+		Atomics.wait(sleeper, 0, 0, 25);
+	}
 }
 
 function trackGroup(pid: number, cleanup: () => void): () => void {
 	liveGroups.set(pid, cleanup);
-	disposeExitHook ??= registerExitCleanup(killLiveGroupsSync);
+	disposeExitHook ??= registerExitCleanup(terminateLiveGroupsSync);
 	return () => {
 		liveGroups.delete(pid);
 		if (liveGroups.size === 0 && disposeExitHook) {
