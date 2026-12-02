@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { scanSkills, skillLocations } from "../src/skills.js";
+import { filterDeltaSkills, nativeAgySkillNames, scanSkills, skillLocations } from "../src/skills.js";
 
 function tmp(): string {
 	return fs.mkdtempSync(path.join(os.tmpdir(), "agy-skills-"));
@@ -144,4 +144,23 @@ test("skills: location order is pi global, agents global, then project dirs", ()
 		path.join(project, ".agents", "skills"),
 		path.join(repo, ".agents", "skills"),
 	]);
+});
+
+test("skills: nativeAgySkillNames + filterDeltaSkills drops skills agy already loads natively", () => {
+	const { home, agentDir } = homeWithAgentDir();
+	const geminiHome = path.join(home, ".gemini");
+	writeDirSkill(path.join(geminiHome, "config", "skills"), "shared-skill");
+	writeDirSkill(path.join(agentDir, "skills"), "shared-skill");
+	writeDirSkill(path.join(agentDir, "skills"), "pi-only-skill");
+
+	const piSkills = scanSkills({ home, agentDir });
+	const native = nativeAgySkillNames({ geminiHome, home });
+	assert.ok(native.has("shared-skill"));
+	assert.ok(!native.has("pi-only-skill"));
+
+	const delta = filterDeltaSkills(piSkills, native);
+	assert.deepEqual(
+		delta.map((s) => s.name),
+		["pi-only-skill"],
+	);
 });

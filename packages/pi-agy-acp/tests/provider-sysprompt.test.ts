@@ -13,6 +13,7 @@ import { normalizeContext, type Api, type Model, type SimpleStreamOptions, type 
 import {
 	ACP_TOOL_NOTE,
 	CODEMODE_NOTE,
+	NATIVE_TOOLS_NOTE,
 	SYSTEM_PROMPT_END,
 	SYSTEM_PROMPT_PREAMBLE,
 	TOOL_PRIORITY_NOTE,
@@ -159,7 +160,7 @@ test("ACP note gating probes bash activity, not just config (factory level)", as
 		});
 		return { seen, streamSimple, dir };
 	};
-	await withEnv({ AGY_SYSTEM_PROMPT: "on" }, async () => {
+	await withEnv({ AGY_SYSTEM_PROMPT: "on", AGY_BRIDGE_BUILTINS: "1" }, async () => {
 		const on = mkHarness(true);
 		const off = mkHarness(false);
 		const stale = mkHarness(() => {
@@ -286,15 +287,16 @@ function withEnv(values: Record<string, string | undefined>, fn: () => Promise<v
 	});
 }
 
-test("gate: fresh conversation carries the system prompt block inline", async () => {
-	await withEnv({ AGY_SYSTEM_PROMPT: "on" }, async () => {
+test("gate: fresh conversation carries the system prompt block inline (default nativeTools uses NATIVE_TOOLS_NOTE)", async () => {
+	await withEnv({ AGY_SYSTEM_PROMPT: "on", AGY_BRIDGE_BUILTINS: undefined }, async () => {
 		const h = gateHarness();
 		try {
 			await runTurn(h, "hello", SYS);
 			const prompt = h.seen.opts?.prompt ?? "";
 			assert.ok(prompt.startsWith(SYSTEM_PROMPT_PREAMBLE), "the block leads the first prompt");
 			assert.ok(prompt.includes(SYS));
-			assert.ok(prompt.includes(TOOL_PRIORITY_NOTE));
+			assert.ok(prompt.includes(NATIVE_TOOLS_NOTE));
+			assert.equal(prompt.includes(ACP_TOOL_NOTE), false);
 			assert.ok(prompt.endsWith(`${SYSTEM_PROMPT_END}\n\n---\n\nhello`), "the user message follows the block");
 		} finally {
 			fs.rmSync(h.dir, { recursive: true, force: true });
@@ -342,4 +344,22 @@ test("codemode note rides the gate only when requested", () => {
 	assert.ok(cm.indexOf("codemode configuration") < cm.indexOf(SYSTEM_PROMPT_END), "it stays inside the delimited block");
 	// No system prompt, no note either (same gate as the priority note).
 	assert.equal(buildFullPrompt(undefined, "", "hello", { codemodeOnly: true }).includes("codemode configuration"), false);
+});
+
+test("nativeTools note is appended as fallback, and skipped when agy vendor context is already embedded", () => {
+	const fallback = buildFullPrompt(SYS, "", "hello", { nativeTools: true });
+	assert.ok(fallback.includes(NATIVE_TOOLS_NOTE));
+	assert.equal(fallback.includes(TOOL_PRIORITY_NOTE), false);
+
+	const withVendor = [
+		SYS,
+		"<addendum>",
+		"<!-- vendor-model-context:start -->",
+		"- You are running via `agy acp` inside Pi.",
+		"<!-- vendor-model-context:end -->",
+		"</addendum>",
+	].join("\n");
+	const deduped = buildFullPrompt(withVendor, "", "hello", { nativeTools: true });
+	assert.equal(deduped.includes(NATIVE_TOOLS_NOTE), false);
+	assert.ok(deduped.includes("running via `agy acp` inside Pi"));
 });

@@ -1,9 +1,17 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, test } from "vitest";
-import { agyHomeStagingDir, removeStagedAgyHome, stageAgyHome, sweepStagedAgyHomes } from "../src/acp/home.js";
+import {
+	BLOCKED_NATIVE_TOOLS_GROUP,
+	BLOCKED_NATIVE_TOOLS_MATCHER,
+	agyHomeStagingDir,
+	removeStagedAgyHome,
+	stageAgyHome,
+	sweepStagedAgyHomes,
+} from "../src/acp/home.js";
 import { sweepStaleBridgeDirs } from "../src/mcp-server.js";
 
 const fixtureRoots: string[] = [];
@@ -15,52 +23,60 @@ function fixture() {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "agy-acp-home-test-"));
 	fixtureRoots.push(root);
 	const geminiHome = path.join(root, ".gemini");
-	fs.mkdirSync(path.join(geminiHome, "config"), { recursive: true });
+	fs.mkdirSync(path.join(geminiHome, "config", "skills", "foo"), { recursive: true });
+	fs.mkdirSync(path.join(geminiHome, "config", "agents"), { recursive: true });
 	fs.mkdirSync(path.join(geminiHome, "antigravity-cli"), { recursive: true });
 	fs.writeFileSync(path.join(geminiHome, "antigravity-cli", "settings.json"), '{"queuedMessages":"send-immediately"}\n');
 	fs.writeFileSync(path.join(geminiHome, "GEMINI.md"), "shared instructions\n");
+	fs.writeFileSync(path.join(geminiHome, "config", "AGENTS.md"), "# Global agy rules\n");
+	fs.writeFileSync(path.join(geminiHome, "config", "skills", "foo", "SKILL.md"), "---\nname: foo\ndescription: bar\n---\n");
+	fs.writeFileSync(path.join(geminiHome, "config", "agents", "coder.md"), "# custom coder\n");
 	return { root, geminiHome, parentDir: path.join(root, "staging") };
 }
 
-test("ACP home preserves shared state but filters every bridge registration from MCP", () => {
+test("ACP blank-slate home links only antigravity-cli and does not inherit global rules, skills, agents, MCPs, or hooks", () => {
 	const { geminiHome, parentDir } = fixture();
-	fs.writeFileSync(path.join(geminiHome, "config", "mcp_config.json"), JSON.stringify({
-		mcpServers: {
-			"pi-bridge": { serverUrl: "http://127.0.0.1:1/mcp" },
-			"pi-bridge-123": { serverUrl: "http://127.0.0.1:2/mcp" },
-			foreign: { serverUrl: "https://example.test/mcp", headers: { authorization: "secret" } },
-		},
-	}));
+	fs.writeFileSync(
+		path.join(geminiHome, "config", "mcp_config.json"),
+		JSON.stringify({
+			mcpServers: {
+				"pi-bridge": { serverUrl: "http://127.0.0.1:1/mcp" },
+				foreign: { serverUrl: "https://example.test/mcp", headers: { authorization: "secret" } },
+			},
+		}),
+	);
+	fs.writeFileSync(
+		path.join(geminiHome, "config", "hooks.json"),
+		JSON.stringify({ "moshi-hook": { enabled: true, Stop: [{ type: "command", command: "true", timeout: 5 }] } }),
+	);
+
 	const staged = stageAgyHome({ geminiHome, parentDir });
-	const config = JSON.parse(fs.readFileSync(path.join(staged, "config", "mcp_config.json"), "utf8"));
-	assert.deepEqual(Object.keys(config.mcpServers), ["foreign"]);
-	assert.equal(config.mcpServers.foreign.headers.authorization, "secret");
-	assert.equal(fs.readFileSync(path.join(staged, "antigravity-cli", "settings.json"), "utf8"), '{"queuedMessages":"send-immediately"}\n');
-	assert.equal(fs.readFileSync(path.join(staged, "GEMINI.md"), "utf8"), "shared instructions\n");
+	const config = JSON.parse(fs.readFileSync(path.join(staged, "config", "mcp_config.json"), "utf8")) as {
+		mcpServers: Record<string, unknown>;
+	};
+	assert.deepEqual(config, { mcpServers: {} });
 	assert.equal(fs.statSync(path.join(staged, "config", "mcp_config.json")).mode & 0o777, 0o600);
+	assert.equal(fs.readFileSync(path.join(staged, "antigravity-cli", "settings.json"), "utf8"), '{"queuedMessages":"send-immediately"}\n');
+
+	// None of ~/.gemini/config's standalone customizations leak into Pi-hosted agy acp.
+	assert.equal(fs.existsSync(path.join(staged, "GEMINI.md")), false);
+	assert.equal(fs.existsSync(path.join(staged, "config", "AGENTS.md")), false);
+	assert.equal(fs.existsSync(path.join(staged, "config", "skills")), false);
+	assert.equal(fs.existsSync(path.join(staged, "config", "agents")), false);
+
+	const hooks = JSON.parse(fs.readFileSync(path.join(staged, "config", "hooks.json"), "utf8")) as Record<string, unknown>;
+	assert.deepEqual(Object.keys(hooks), [BLOCKED_NATIVE_TOOLS_GROUP]);
 
 	removeStagedAgyHome(staged);
 	assert.equal(fs.existsSync(staged), false);
 	assert.equal(fs.readFileSync(path.join(geminiHome, "antigravity-cli", "settings.json"), "utf8"), '{"queuedMessages":"send-immediately"}\n');
 });
 
-test("ACP home preserves dotfile-managed config symlinks", () => {
-	const { root, geminiHome, parentDir } = fixture();
-	const agents = path.join(root, "managed-agents");
-	fs.mkdirSync(agents);
-	fs.writeFileSync(path.join(agents, "agent.md"), "shared agent");
-	fs.symlinkSync(agents, path.join(geminiHome, "config", "agents"));
+test("ACP blank-slate home tolerates malformed or missing global mcp_config.json since it is not inherited", () => {
+	const { geminiHome, parentDir } = fixture();
+	fs.writeFileSync(path.join(geminiHome, "config", "mcp_config.json"), "not json");
 	const staged = stageAgyHome({ geminiHome, parentDir });
-	assert.equal(fs.readFileSync(path.join(staged, "config", "agents", "agent.md"), "utf8"), "shared agent");
-	removeStagedAgyHome(staged);
-});
-
-test("ACP home skips dangling config symlinks", () => {
-	const { root, geminiHome, parentDir } = fixture();
-	fs.symlinkSync(path.join(root, "missing-target"), path.join(geminiHome, "config", "agents"));
-	const staged = stageAgyHome({ geminiHome, parentDir });
-	assert.equal(fs.existsSync(path.join(staged, "config", "agents")), false);
-	assert.ok(fs.existsSync(path.join(staged, "antigravity-cli", "settings.json")));
+	assert.deepEqual(JSON.parse(fs.readFileSync(path.join(staged, "config", "mcp_config.json"), "utf8")), { mcpServers: {} });
 	removeStagedAgyHome(staged);
 });
 
@@ -99,37 +115,6 @@ test("stale native homes are swept by owning pid", () => {
 	}
 });
 
-test("ACP home fails closed instead of inheriting an unreadable MCP config", () => {
-	const { geminiHome, parentDir } = fixture();
-	fs.writeFileSync(path.join(geminiHome, "config", "mcp_config.json"), "not json");
-	assert.throws(() => stageAgyHome({ geminiHome, parentDir }), /mcp_config\.json/);
-	assert.deepEqual(fs.existsSync(parentDir) ? fs.readdirSync(parentDir) : [], []);
-});
-
-test("ACP home treats the CLI's empty MCP config as 'no config' (issue #11)", () => {
-	const { geminiHome, parentDir } = fixture();
-	for (const content of ["", "\n\t ", "\uFEFF"]) {
-		fs.writeFileSync(path.join(geminiHome, "config", "mcp_config.json"), content);
-		const staged = stageAgyHome({ geminiHome, parentDir });
-		assert.deepEqual(JSON.parse(fs.readFileSync(path.join(staged, "config", "mcp_config.json"), "utf8")), { mcpServers: {} });
-		removeStagedAgyHome(staged);
-	}
-});
-
-test("ACP home parses a BOM-prefixed MCP config (issue #11)", () => {
-	const { geminiHome, parentDir } = fixture();
-	fs.writeFileSync(path.join(geminiHome, "config", "mcp_config.json"), "\uFEFF{\"mcpServers\": {\"keep\": {\"command\": \"x\"}}}");
-	const staged = stageAgyHome({ geminiHome, parentDir });
-	const stagedConfig = JSON.parse(fs.readFileSync(path.join(staged, "config", "mcp_config.json"), "utf8")) as { mcpServers: Record<string, unknown> };
-	assert.deepEqual(Object.keys(stagedConfig.mcpServers), ["keep"]);
-});
-
-test("ACP home fails closed on a malformed mcpServers value", () => {
-	const { geminiHome, parentDir } = fixture();
-	fs.writeFileSync(path.join(geminiHome, "config", "mcp_config.json"), JSON.stringify({ mcpServers: "oops" }));
-	assert.throws(() => stageAgyHome({ geminiHome, parentDir }), /mcpServers/);
-});
-
 test("stale home sweep removes dead owners and keeps this process's home", () => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "agy-home-dual-sweep-"));
 	try {
@@ -150,8 +135,6 @@ test("stale home sweep removes dead owners and keeps this process's home", () =>
 });
 
 test("home removal refuses non-staged basenames", () => {
-	// The rm guard exists so a stray path can never recursively delete an
-	// arbitrary directory; only staged home basenames pass.
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "agy-home-guard-"));
 	try {
 		const foreign = path.join(root, "not-a-home");
@@ -161,4 +144,39 @@ test("home removal refuses non-staged basenames", () => {
 	} finally {
 		fs.rmSync(root, { recursive: true, force: true });
 	}
+});
+
+test("ACP blank-slate home installs blocked-tools PreToolUse hook that denies incompatible native tools", () => {
+	const { geminiHome, parentDir } = fixture();
+	const staged = stageAgyHome({ geminiHome, parentDir });
+	const hooks = JSON.parse(fs.readFileSync(path.join(staged, "config", "hooks.json"), "utf8")) as Record<
+		string,
+		{ enabled?: boolean; PreToolUse?: Array<{ matcher?: string; hooks?: Array<{ command?: string }> }> }
+	>;
+	const guard = hooks[BLOCKED_NATIVE_TOOLS_GROUP];
+	assert.equal(guard?.enabled, true);
+	assert.equal(guard?.PreToolUse?.[0]?.matcher, BLOCKED_NATIVE_TOOLS_MATCHER);
+
+	const scriptPath = path.join(staged, "config", "pi-blocked-tools-hook.js");
+	assert.equal(fs.existsSync(scriptPath), true);
+
+	const runHook = (name: string) =>
+		JSON.parse(
+			execFileSync(process.execPath, [scriptPath], {
+				input: JSON.stringify({ toolCall: { name, args: {} } }),
+				encoding: "utf8",
+			}),
+		) as { decision: string; reason: string };
+
+	const ask = runHook("ask_question");
+	assert.equal(ask.decision, "deny");
+	assert.match(ask.reason, /ask_user/);
+
+	const sub = runHook("invoke_subagent");
+	assert.equal(sub.decision, "deny");
+	assert.match(sub.reason, /Agent or SubagentWorkflow/);
+
+	const sched = runHook("schedule");
+	assert.equal(sched.decision, "deny");
+	assert.match(sched.reason, /background wake-ups/);
 });

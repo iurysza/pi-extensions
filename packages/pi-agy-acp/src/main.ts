@@ -87,8 +87,6 @@ import {
 } from "./runtime.js";
 import {
 	ACTIVATE_SKILL_TOOL_NAME,
-	activateSkillSchema,
-	catalogSummary,
 	findSkillByName,
 	readSkillBody,
 	scanSkills,
@@ -188,7 +186,12 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	let realmSession: RealmSession | null = null;
 	// Session-only visibility overrides; never change either application's MCP config.
 	const hiddenBridgeTools = new Set<string>();
-	const getBridgeTools = () =>bridgedPiTools(pi.getAllTools(), pi.getActiveTools(), loadConfig().bridgeTools, hiddenBridgeTools);
+	const getBridgeTools = () => {
+		const cfg = loadConfig();
+		return bridgedPiTools(pi.getAllTools(), pi.getActiveTools(), cfg.bridgeTools, hiddenBridgeTools, {
+			includeBuiltins: cfg.bridgeBuiltins,
+		});
+	};
 	// Staged gate hooks do not stop agy's own request_permission path, so when
 	// true the ACP driver stops letting skipPermissions auto-allow it.
 	let gateActive = false;
@@ -214,7 +217,7 @@ let agySetupOffer: (() => Promise<void>) | null = null;
 	};
 	const acpDriver = new AcpDriver({
 		bin: binary,
-		binArgs: ["acp"],
+		binArgs: ["acp", "--include-default-customizations=false"],
 		isolateHome: true,
 		// Resolved per turn: /agy and AGY_USAGE_ESTIMATE changes apply without
 		// a restart. Without this the driver defaults to "estimate" and the
@@ -896,7 +899,10 @@ sweepStaleBridgeDirs();
 			return;
 		}
 		// pi loads project skill locations only after the project is trusted;
-		// mirror that gate. Global skill dirs are always scanned.
+		// mirror that gate. Global skill dirs are always scanned (kept as a
+		// fallback handler if a resumed conversation invokes activate_skill;
+		// blank-slate agy acp receives Pi's <skills> directly so we do not
+		// duplicate the catalog in MCP tools/list).
 		const skills: SkillLite[] = scanSkills(
 			typeof runCtx.isProjectTrusted === "function" && runCtx.isProjectTrusted() ? { projectDir: process.cwd() } : {},
 		);
@@ -918,13 +924,6 @@ sweepStaleBridgeDirs();
 			const proxiedForInfo = codemode ? codemode.proxied : proxied;
 			if (mode !== "none" && proxiedForInfo.length > 0) {
 				tools.push(bridgeToolInfoDef(proxiedForInfo), bridgeCallToolDef());
-			}
-			if (skills.length > 0 && mode !== "none") {
-				tools.push({
-					name: ACTIVATE_SKILL_TOOL_NAME,
-					description: `Activate a pi Agent Skill by name. Catalog:\n${catalogSummary(skills)}`,
-					inputSchema: activateSkillSchema(skills) as object,
-				});
 			}
 			// Bridge-local, like activate_skill: answered from the escalation
 			// registry without a pi round-trip. Pairs with the STILL RUNNING
@@ -1134,6 +1133,11 @@ if (mode !== "off") {
 		} else {
 			if (gateUnavailable) gateUnavailable = `MCP listener failed: ${r.reason}`;
 			console.error(`[pi-agy-acp] MCP tool bridge disabled: ${r.reason}`);
+		}
+		// Interactive sessions: boot `agy acp` + initial session in the background
+		// as soon as an agy model is selected so Turn 1 skips the 2.5-3.5s cold boot.
+		if (runCtx.hasUI && isAgyInstalled(binary)) {
+			void acpDriver.warm(process.cwd());
 		}
 		};
 		ensureAgyRuntime = (triggerCtx) => {

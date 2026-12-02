@@ -169,6 +169,10 @@ export class AcpDriver implements TurnDriver {
 	#opts: AcpDriverOptions;
 	#state: DriverState = "idle";
 	#conn: AcpConnection | undefined;
+	#connectPromise: Promise<AcpConnection> | undefined;
+	/** Single-slot pre-warmed session (booted in background on model_select so
+	 *  Turn 1 skips the 2.5-3.5s backend boot + auth + session/new round-trip). */
+	#warmSession: { conn: AcpConnection; cwd: string; promise: Promise<{ sessionId: string }> } | undefined;
 	#generation = 0;
 	#active: ActiveTurn | undefined;
 	#queueTail: Promise<void> = Promise.resolve();
@@ -261,6 +265,49 @@ export class AcpDriver implements TurnDriver {
 		}
 	}
 
+	/** Pre-warm the `agy acp` process, backend boot, and an initial session for
+	 *  `cwd` while the user types their first prompt. Best-effort and never
+	 *  throws: any failure is cleared so Turn 1 surfaces real errors normally. */
+	warm(cwd: string): Promise<void> {
+		if (this.#active) return Promise.resolve();
+		if (
+			this.#warmSession &&
+			this.#warmSession.cwd === cwd &&
+			this.#warmSession.conn === this.#conn &&
+			this.#conn?.alive
+		) {
+			return this.#warmSession.promise.then(
+				() => {},
+				() => {},
+			);
+		}
+		return this.#ensureConnection(cwd)
+			.then((conn) => {
+				if (this.#conn !== conn || !conn.alive || this.#active) return;
+				if (this.#warmSession && this.#warmSession.conn === conn && this.#warmSession.cwd === cwd) {
+					return this.#warmSession.promise.then(
+						() => {},
+						() => {},
+					);
+				}
+				this.#log("session-warm-start", { cwd });
+				const promise = conn.newSession(cwd);
+				this.#warmSession = { conn, cwd, promise };
+				return promise.then(
+					(created) => {
+						this.#log("session-warm-ready", { sessionId: created.sessionId });
+					},
+					(err) => {
+						if (this.#warmSession?.promise === promise) this.#warmSession = undefined;
+						this.#log("session-warm-failed", { message: describe(err) });
+					},
+				);
+			})
+			.catch((err) => {
+				this.#log("warm-connect-failed", { message: describe(err) });
+			});
+	}
+
 	/** Turns are serialized; a parked turn stays open and the continuation
 	 *  path uses reentry() (same contract as the stream-json driver). */
 	run(request: DriverTurnRequest): Promise<TurnHandle> {
@@ -329,13 +376,25 @@ export class AcpDriver implements TurnDriver {
 		// fallback (issue #25): everything after session setup must read the
 		// swapped variant.
 		let request = turn.request;
-		const conn = await this.#ensureConnection(request);
+		const conn = await this.#ensureConnection(request.cwd);
 		let reused = false;
 
 		// Session: load (resume) or create. Load failures fall back to a fresh
 		// session — a missing conversation must not fail the turn (9.4).
 		try {
 			if (request.conversationId) {
+				// Discard any pre-warmed fresh session; the backend is still warm.
+				const staleWarm = this.#warmSession;
+				this.#warmSession = undefined;
+				if (staleWarm && staleWarm.conn === conn) {
+					void staleWarm.promise
+						.then((s) => {
+							if (conn.alive && s.sessionId !== request.conversationId) {
+								return conn.closeSession(s.sessionId);
+							}
+						})
+						.catch(() => {});
+				}
 				if (conn.reuseSession(request.conversationId)) {
 					reused = true;
 					this.#log("session-reuse", { sessionId: request.conversationId });
@@ -347,7 +406,24 @@ export class AcpDriver implements TurnDriver {
 				}
 				turn.sessionId = request.conversationId;
 			} else {
-				const created = await this.#newSessionWithOptionalRetry(conn, turn);
+				let created: { sessionId: string } | undefined;
+				const warm = this.#warmSession;
+				this.#warmSession = undefined;
+				if (warm && warm.conn === conn && warm.cwd === request.cwd) {
+					try {
+						created = await warm.promise;
+						this.#log("session-warm-hit", { sessionId: created.sessionId });
+					} catch {
+						if (turn.aborted || !conn.alive) throw new Error("warm session failed");
+					}
+				} else if (warm && warm.conn === conn) {
+					void warm.promise
+						.then((s) => (conn.alive ? conn.closeSession(s.sessionId) : undefined))
+						.catch(() => {});
+				}
+				if (!created) {
+					created = await this.#newSessionWithOptionalRetry(conn, turn);
+				}
 				turn.sessionId = created.sessionId;
 				this.#seedSessionConfig(conn, created.sessionId);
 				this.#stats.sessionsCreated += 1;
@@ -731,6 +807,8 @@ export class AcpDriver implements TurnDriver {
 		}
 		const turn = this.#active;
 		this.#conn = undefined;
+		this.#connectPromise = undefined;
+		if (this.#warmSession?.conn === conn) this.#warmSession = undefined;
 		this.#state = "dead";
 		// Teardown exits (abort kill, shutdown, idle recycle) are deliberate:
 		// their stderr tail must never reach the UI. Only a live turn dying
@@ -760,8 +838,9 @@ export class AcpDriver implements TurnDriver {
 		this.#failTurn(turn, `Antigravity session exited unexpectedly${where}; it restarts on the next turn`);
 	}
 
-	#ensureConnection(request: DriverTurnRequest): Promise<AcpConnection> {
-		if (this.#conn?.alive) return Promise.resolve(this.#conn);
+	#ensureConnection(cwd: string): Promise<AcpConnection> {
+		if (this.#conn?.alive && !this.#connectPromise) return Promise.resolve(this.#conn);
+		if (this.#connectPromise) return this.#connectPromise;
 		this.#generation += 1;
 		this.#state = "starting";
 		this.#stats.spawns += 1;
@@ -770,7 +849,7 @@ export class AcpDriver implements TurnDriver {
 			binArgs: typeof this.#opts.binArgs === "function" ? this.#opts.binArgs() : this.#opts.binArgs,
 			isolateHome: this.#opts.isolateHome,
 			extraEnv: this.#opts.extraEnv,
-			cwd: request.cwd,
+			cwd,
 			mcpServers: this.#opts.mcpServers,
 			log: (msg, data) => this.#log(msg, data),
 			// Fail-closed permissions: skipPermissions answers allow unless the
@@ -792,9 +871,14 @@ export class AcpDriver implements TurnDriver {
 		});
 		this.#conn = conn;
 		this.#log("spawn", { bin: typeof this.#opts.bin === "function" ? this.#opts.bin() : this.#opts.bin });
-		return conn
+		const connecting = conn
 			.start()
 			.then(() => {
+				if (this.#connectPromise === connecting) this.#connectPromise = undefined;
+				if (this.#conn !== conn || !conn.alive) {
+					conn.kill();
+					throw new Error("ACP connection closed during startup");
+				}
 				this.#serverVersion = conn.serverVersion();
 				const info = conn.agentInfo as { name?: unknown; title?: unknown } | undefined;
 				this.#agentInfo = {
@@ -807,12 +891,17 @@ export class AcpDriver implements TurnDriver {
 			.catch((err) => {
 				// A server that spawned but failed the handshake (init timeout,
 				// auth hang) must not leak: it is detached, so it outlives pi.
-				this.#state = "dead";
-				this.#conn = undefined;
+				if (this.#connectPromise === connecting) this.#connectPromise = undefined;
+				if (this.#conn === conn) {
+					this.#state = "dead";
+					this.#conn = undefined;
+				}
 				conn.kill();
 				this.#log("start-failed", { message: describe(err) });
 				throw err;
 			});
+		this.#connectPromise = connecting;
+		return connecting;
 	}
 
 	/** Send native cancellation, then wait for the prompt or tear down. */
@@ -1164,6 +1253,8 @@ export class AcpDriver implements TurnDriver {
 		this.#conn?.abortAll(`driver ${reason}`);
 		this.#conn?.kill();
 		this.#conn = undefined;
+		this.#connectPromise = undefined;
+		this.#warmSession = undefined;
 		this.#state = "dead";
 	}
 

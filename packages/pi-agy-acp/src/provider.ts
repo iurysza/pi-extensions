@@ -56,6 +56,7 @@ import { GATE_MARKER, mapNativeToShadow, stripMarkerFields } from "./approval-ga
 import type { ApprovalDecision, ApprovalPayload, ApprovalParkApi } from "./mcp-server.js";
 import path from "node:path";
 import { TurnDiffContext, createExecGitOps, formatInlineDiff } from "./diff-render.js";
+import { compactSystemPromptForAgy } from "./system-prompt.js";
 
 const DEFAULT_TIMEOUT_MIN = 10;
 
@@ -266,15 +267,31 @@ export const CODEMODE_NOTE =
 export const ACP_TOOL_NOTE =
 	"[ACP note: the Pi Bridge tools (read, ls, grep, find, edit, write, bash) are in your tool list; call them directly. For anything that may run longer than a minute use the Pi Bridge bash tool, never native run_command or execute: a silent native command running longer than five minutes is killed and its result is lost. Bridge bash calls are safe over long waits: the bridge answers STILL RUNNING with a callId and polling delivers the result even after many minutes. Keep native commands for short tasks only.]";
 
+/** Compact note used in the default ACP fast path (agy runs its own native
+ *  file/shell tools, replayed as native Pi cards, while Pi-only extension
+ *  tools run through the loopback MCP bridge). */
+export const NATIVE_TOOLS_NOTE =
+	"[Pi runtime: this session runs inside Pi. Use your own native tools (read_file, edit_file, write_file, run_command) for workspace files, searches, and shell work (rendered as Pi cards). Never call native ask_question (it never reaches Pi's UI); use Pi's ask_user/ask_user_question via bridge_tool_info + bridge_call_tool. For Pi-only extension tools and delegation (e.g. Agent, SubagentWorkflow, web_search, mpl_render), inspect with bridge_tool_info and call via bridge_call_tool instead of native invoke_subagent/manage_subagents. If a bridge call answers STILL RUNNING, poll bridge_poll_result until it settles (stop if told to end your turn). Do not leave native background commands or schedule timers running past the end of your turn.]";
+
+/** True when the Pi system prompt already embeds a vendor-model-context block
+ *  tailored to `agy acp` (e.g. agents2's `agy.md`), so appending our fallback
+ *  `NATIVE_TOOLS_NOTE` would repeat the same runtime guidance. */
+function hasAgyVendorContext(systemPrompt: string): boolean {
+	return /<!--\s*vendor-model-context:start\s*-->[\s\S]*?agy acp[\s\S]*?<!--\s*vendor-model-context:end\s*-->/i.test(
+		systemPrompt,
+	);
+}
+
 export function buildFullPrompt(
 	systemPrompt: string | undefined,
 	digest: string,
 	prompt: string,
-	options?: { codemodeOnly?: boolean; acpToolsDirect?: boolean },
+	options?: { codemodeOnly?: boolean; acpToolsDirect?: boolean; nativeTools?: boolean },
 ): string {
 	const parts: string[] = [];
 	if (systemPrompt) {
-		parts.push(`${SYSTEM_PROMPT_PREAMBLE}\n\n${systemPrompt}\n\n${toolNotes(options)}\n\n${SYSTEM_PROMPT_END}`);
+		const note = toolNotes(options, systemPrompt);
+		parts.push(note ? `${SYSTEM_PROMPT_PREAMBLE}\n\n${systemPrompt}\n\n${note}\n\n${SYSTEM_PROMPT_END}` : `${SYSTEM_PROMPT_PREAMBLE}\n\n${systemPrompt}\n\n${SYSTEM_PROMPT_END}`);
 	}
 	if (digest) {
 		parts.push(`${DIGEST_PREAMBLE}\n\n${digest}`);
@@ -287,7 +304,13 @@ export function buildFullPrompt(
 
 /** Shared note composition for the system prompt block and the stream-json
  *  staged agent file (which concatenates the notes without buildFullPrompt). */
-function toolNotes(options?: { codemodeOnly?: boolean; acpToolsDirect?: boolean }): string {
+function toolNotes(
+	options?: { codemodeOnly?: boolean; acpToolsDirect?: boolean; nativeTools?: boolean },
+	systemPrompt?: string,
+): string {
+	if (options?.nativeTools && !options?.acpToolsDirect && !options?.codemodeOnly) {
+		return systemPrompt && hasAgyVendorContext(systemPrompt) ? "" : NATIVE_TOOLS_NOTE;
+	}
 	const parts = [TOOL_PRIORITY_NOTE];
 	if (options?.acpToolsDirect) parts.push(ACP_TOOL_NOTE);
 	if (options?.codemodeOnly) parts.push(CODEMODE_NOTE);
@@ -1981,7 +2004,14 @@ const key = sessionKey(options, cwd);
 	} catch {
 		acpBashActive = true;
 	}
-const acpToolsDirect = config.bridgeTools === "all" && acpBashActive;
+	const acpToolsDirect = config.bridgeTools === "all" && config.bridgeBuiltins && acpBashActive;
+	const nativeTools = !acpToolsDirect && !codemodeNote;
+	const resolveSysPrompt = (): string | undefined => {
+		const raw = getCurrentSystemPrompt(context.messages);
+		if (!raw) return undefined;
+		const compacted = compactSystemPromptForAgy(raw, { cwd, nativeTools });
+		return compacted || raw;
+	};
 	// The sync orchestrator for THIS pass when the sync gate dispatched; the
 	// settle (and the park persist) sit outside the fresh-pass block, so the
 	// binding is function-level (the round-1 settle scope trap).
@@ -2148,14 +2178,14 @@ const syncTurnRequested = config.handoff === "sync";
 				handoffRuntime?.rebuildStreak.delete(key);
 			}
 			const gateOpen = Boolean(config.systemPrompt) && turn.freshConversation;
-			const sys = gateOpen ? getCurrentSystemPrompt(context.messages) || undefined : undefined;
+			const sys = gateOpen ? resolveSysPrompt() : undefined;
 			const syncImages = [...images, ...late.flatMap((l) => l.images ?? [])];
 			try {
 				// inputFor hard-fails past the outbound frame budget and the
 				// coordinator calls throw on invariants: both must fail the turn
 				// visibly, not surface as an unhandled rejection.
 				const input = turn.inputFor({
-					prompt: buildFullPrompt(sys, "", userPrompt ?? "", { codemodeOnly: codemodeNote, acpToolsDirect }),
+					prompt: buildFullPrompt(sys, "", userPrompt ?? "", { codemodeOnly: codemodeNote, acpToolsDirect, nativeTools }),
 					images: syncImages,
 				});
 				turn.bound(key);
@@ -2184,7 +2214,7 @@ const syncTurnRequested = config.handoff === "sync";
 						// history to a fresh conversation; the gate re-opens there.
 						const fresh = turn.loadFailed({
 							prompt:
-								buildFullPrompt(config.systemPrompt ? getCurrentSystemPrompt(context.messages) || undefined : undefined, "", userPrompt ?? "", { codemodeOnly: codemodeNote, acpToolsDirect }) ,
+								buildFullPrompt(config.systemPrompt ? resolveSysPrompt() : undefined, "", userPrompt ?? "", { codemodeOnly: codemodeNote, acpToolsDirect, nativeTools }),
 							images: syncImages,
 						});
 						// Re-arm the settle: loadFailed invalidated and re-planned
@@ -2275,7 +2305,7 @@ const digestDropped = false;
 		// history; re-sending would bloat every prompt and bust the cache). The
 		// block ships inline in the first prompt.
 		const gateOpen = config.systemPrompt && !existing?.conversationId;
-		const sysPrompt = gateOpen ? getCurrentSystemPrompt(context.messages) || undefined : undefined;
+		const sysPrompt = gateOpen ? resolveSysPrompt() : undefined;
 				// Late/stranded image results ride driver.run images (the redelivery
 		// prompt is text-only); user-message images ride them on ACP natively
 		// and staged files on stream-json.
@@ -2291,7 +2321,7 @@ const digestDropped = false;
 !syncTurn && requestConversation && !resume && late.length === 0
 				? (() => {
 						const fbSys = config.systemPrompt
-							? getCurrentSystemPrompt(context.messages) || undefined
+							? resolveSysPrompt()
 							: undefined;
 						const freshDigest = wantDigest
 							? buildContextDigestResult(context.messages, 0, {
@@ -2304,7 +2334,7 @@ const digestDropped = false;
 						// Both features off: the variant would equal the plain prompt.
 						if (!fbSys && !freshDigest?.text) return undefined;
 						return {
-							prompt: buildFullPrompt(fbSys, "", deliveredPrompt, { codemodeOnly: codemodeNote, acpToolsDirect }),
+							prompt: buildFullPrompt(fbSys, "", deliveredPrompt, { codemodeOnly: codemodeNote, acpToolsDirect, nativeTools }),
 							contextBlock: freshDigest?.text
 								? {
 										uri: `urn:pi-bridge:context-digest/fresh/${messageCount}`,
@@ -2321,7 +2351,7 @@ const digestDropped = false;
 		const fullPrompt =
 			(late.length > 0 && !freshLate
 				? buildLateResultPrompt(late, deliveredPrompt || undefined)
-				: buildFullPrompt(sysPrompt, embeddedDigest ? "" : digestFinal, deliveredPrompt, { codemodeOnly: codemodeNote, acpToolsDirect }) +
+				: buildFullPrompt(sysPrompt, embeddedDigest ? "" : digestFinal, deliveredPrompt, { codemodeOnly: codemodeNote, acpToolsDirect, nativeTools }) +
 					(freshLate ? `\n\n${buildLateResultPrompt(late)}` : ""));
 		if (!syncTurn) {
 			try {

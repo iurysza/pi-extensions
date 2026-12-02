@@ -177,6 +177,28 @@ export function findSkillByName(skills: SkillLite[], name: string): SkillLite | 
 	return skills.find((s) => s.name === name);
 }
 
+/** Skill names agy already loads natively from ~/.gemini/config/skills and
+ *  ~/.agents/skills (via stageAgyHome). Advertising those again inside the
+ *  MCP activate_skill description duplicates dozens of skills in every turn. */
+export function nativeAgySkillNames(opts: { geminiHome?: string; home?: string } = {}): Set<string> {
+	const home = opts.home ?? os.homedir();
+	const geminiHome = opts.geminiHome ?? path.join(home, ".gemini");
+	const locs: SkillLocation[] = [
+		{ dir: path.join(geminiHome, "config", "skills"), style: "agents" },
+		{ dir: path.join(home, ".agents", "skills"), style: "agents" },
+	];
+	const names = new Set<string>();
+	for (const loc of locs) {
+		for (const s of scanLocation(loc)) names.add(s.name);
+	}
+	return names;
+}
+
+/** Keep only Pi skills that agy does not already load natively. */
+export function filterDeltaSkills(piSkills: readonly SkillLite[], nativeNames: ReadonlySet<string>): SkillLite[] {
+	return piSkills.filter((s) => !nativeNames.has(s.name));
+}
+
 /** One-liner list for the tool description: `- name: description`. */
 export function catalogSummary(skills: SkillLite[]): string {
 	return skills.map((s) => `- ${s.name}: ${s.description}`).join("\n");

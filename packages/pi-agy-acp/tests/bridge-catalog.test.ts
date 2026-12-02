@@ -21,25 +21,29 @@ const all = [
 ];
 
 describe("live Pi bridge catalog", () => {
-	it("uses the active set, not the registered set", () => {
-		expect(bridgedPiTools(all, ["read", "web_search"], "all", new Set()).map((t) => t.name)).toEqual(["web_search", "read"]);
+	it("uses the active set, not the registered set (default excludes Pi 7 builtins so agy uses native tools)", () => {
+		expect(bridgedPiTools(all, ["read", "web_search"], "all", new Set()).map((t) => t.name)).toEqual(["web_search"]);
+		expect(bridgedPiTools(all, ["read", "web_search"], "all", new Set(), { includeBuiltins: true }).map((t) => t.name)).toEqual(["web_search", "read"]);
 		expect(bridgedPiTools(all, ["mcp:files"], "all", new Set()).map((t) => t.name)).toEqual(["mcp:files"]);
 	});
 	it("supports session-only hide, MCP-only mode, and bridge-off", () => {
 		const active = all.map((tool) => tool.name);
-		expect(bridgedPiTools(all, active, "all", new Set(["web_search"])).map((t) => t.name)).toEqual(["mcp:files", "read", "bash"]);
+		expect(bridgedPiTools(all, active, "all", new Set(["web_search"])).map((t) => t.name)).toEqual(["mcp:files"]);
+		expect(bridgedPiTools(all, active, "all", new Set(["web_search"]), { includeBuiltins: true }).map((t) => t.name)).toEqual(["mcp:files", "read", "bash"]);
 		expect(bridgedPiTools(all, active, "mcp", new Set()).map((t) => t.name)).toEqual(["mcp:files"]);
 		expect(bridgedPiTools(all, active, "none", new Set()).map((t) => t.name)).toEqual([]);
 	});
-	it("'all' declares pi's default builtins directly and never exposes the bridge's own tools", () => {
+	it("'all' keeps Pi's 7 builtins out by default and admits them when includeBuiltins is true", () => {
 		const active = all.map((tool) => tool.name);
-		expect(bridgedPiTools(all, active, "all", new Set()).map((t) => t.name)).toEqual(["web_search", "mcp:files", "read", "bash"]);
+		expect(bridgedPiTools(all, active, "all", new Set()).map((t) => t.name)).toEqual(["web_search", "mcp:files"]);
+		expect(bridgedPiTools(all, active, "all", new Set(), { includeBuiltins: true }).map((t) => t.name)).toEqual(["web_search", "mcp:files", "read", "bash"]);
 	});
 	it("admission is limited to the default builtins; codemode stays codemode-mode-only", () => {
 		const active = all.map((tool) => tool.name);
 		const withCm = [...all, { name: "codemode", sourceInfo: { source: "builtin" } }];
 		const allActive = [...active, "codemode"];
-		expect(bridgedPiTools(withCm, allActive, "all", new Set()).map((t) => t.name)).toEqual(["web_search", "mcp:files", "read", "bash"]);
+		expect(bridgedPiTools(withCm, allActive, "all", new Set()).map((t) => t.name)).toEqual(["web_search", "mcp:files"]);
+		expect(bridgedPiTools(withCm, allActive, "all", new Set(), { includeBuiltins: true }).map((t) => t.name)).toEqual(["web_search", "mcp:files", "read", "bash"]);
 		expect(bridgedPiTools(withCm, allActive, "codemode", new Set()).map((t) => t.name)).toEqual(["web_search", "mcp:files", "codemode"]);
 	});
 	it("non-'all' modes keep the current catalog shape", () => {
@@ -167,7 +171,11 @@ describe("hybrid partition and proxy helpers", () => {
 			{ name: "read", sourceInfo: { source: "extension" } },
 			{ name: "git_commit", sourceInfo: { source: "extension" } },
 		];
-		const authorized = bridgedPiTools(catalog, ["bash", "read", "git_commit"], "all", new Set());
+		// Default excludes both builtin and extension-overridden default names (e.g. tool-presentation).
+		const defaultAuth = bridgedPiTools(catalog, ["bash", "read", "git_commit"], "all", new Set());
+		expect(defaultAuth.map((t) => t.name)).toEqual(["git_commit"]);
+		// Opt-in includeBuiltins declares them directly.
+		const authorized = bridgedPiTools(catalog, ["bash", "read", "git_commit"], "all", new Set(), { includeBuiltins: true });
 		const { direct, proxied } = partitionBridgeTools(authorized);
 		expect(direct.map((t) => t.name)).toEqual(["bash", "read"]);
 		expect(proxied.map((t) => t.name)).toEqual(["git_commit"]);
@@ -192,8 +200,9 @@ describe("codemode catalog mode", () => {
 		expect(bridgedPiTools(allWithCm, active, "none", new Set()).map((t) => t.name)).toEqual([]);
 	});
 
-	it("all mode keeps codemode out and admits only the default builtins", () => {
-		expect(bridgedPiTools(allWithCm, active, "all", new Set()).map((t) => t.name)).toEqual(["web_search", "mcp:files", "read", "bash"]);
+	it("all mode keeps codemode out and admits default builtins only when includeBuiltins is true", () => {
+		expect(bridgedPiTools(allWithCm, active, "all", new Set()).map((t) => t.name)).toEqual(["web_search", "mcp:files"]);
+		expect(bridgedPiTools(allWithCm, active, "all", new Set(), { includeBuiltins: true }).map((t) => t.name)).toEqual(["web_search", "mcp:files", "read", "bash"]);
 	});
 });
 
@@ -237,8 +246,11 @@ describe("pi 1.x builtin MCP and tool_search admission (issue #34)", () => {
 
 	it("admits builtin MCP and discovery tools in all mode", () => {
 		// Builtin MCP/discovery tools run pi-side and ride the proxied pair;
-		// the seven default builtins are declared directly.
+		// the seven default builtins are opt-in (includeBuiltins).
 		expect(names(bridgedPiTools(tools, active, "all", new Set()))).toEqual([
+			"mcp__srv__tool", "list_mcp_resources", "read_mcp_resource", "tool_search", "web_search",
+		]);
+		expect(names(bridgedPiTools(tools, active, "all", new Set(), { includeBuiltins: true }))).toEqual([
 			"mcp__srv__tool", "list_mcp_resources", "read_mcp_resource", "tool_search", "web_search", "read", "bash",
 		]);
 	});
@@ -273,7 +285,8 @@ describe("pi 1.x builtin MCP and tool_search admission (issue #34)", () => {
 
 	it("the deny gates still bind over the allowlist", () => {
 		// Inactive.
-		expect(names(bridgedPiTools(tools, ["read"], "all", new Set()))).toEqual(["read"]);
+		expect(names(bridgedPiTools(tools, ["read"], "all", new Set()))).toEqual([]);
+		expect(names(bridgedPiTools(tools, ["read"], "all", new Set(), { includeBuiltins: true }))).toEqual(["read"]);
 		// Hidden.
 		expect(names(bridgedPiTools(tools, active, "all", new Set(["tool_search"])))).not.toContain("tool_search");
 		// Bridge-off.
@@ -295,7 +308,7 @@ describe("pi 1.x builtin MCP and tool_search admission (issue #34)", () => {
 	});
 
 	it("routes builtin MCP tools to the proxied pair, never direct", () => {
-		const { direct, proxied } = partitionBridgeTools(bridgedPiTools(tools, active, "all", new Set()));
+		const { direct, proxied } = partitionBridgeTools(bridgedPiTools(tools, active, "all", new Set(), { includeBuiltins: true }));
 		expect(direct.map((t) => t.name)).toEqual(["read", "bash"]);
 		expect(proxied.map((t) => t.name)).toEqual(["mcp__srv__tool", "list_mcp_resources", "read_mcp_resource", "tool_search", "web_search"]);
 	});
@@ -314,7 +327,8 @@ describe("pi 1.x builtin MCP and tool_search admission (issue #34)", () => {
 	it("pi builds without a sourceInfo path still classify builtins by source", () => {
 		const legacy = [{ name: "git_commit" }, { name: "read", sourceInfo: { source: "builtin" } }];
 		const legacyActive = legacy.map((tool) => tool.name);
-		expect(names(bridgedPiTools(legacy, legacyActive, "all", new Set()))).toEqual(["git_commit", "read"]);
+		expect(names(bridgedPiTools(legacy, legacyActive, "all", new Set()))).toEqual(["git_commit"]);
+		expect(names(bridgedPiTools(legacy, legacyActive, "all", new Set(), { includeBuiltins: true }))).toEqual(["git_commit", "read"]);
 		expect(names(bridgedPiTools(legacy, legacyActive, "mcp", new Set()))).toEqual([]);
 	});
 });

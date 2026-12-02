@@ -120,14 +120,21 @@ export interface AgyConfig {
 	 *  every value parsed. Computed per load, never persisted by saveConfig. */
 	parseWarnings?: string[];
 	/** Which pi tools the MCP bridge exposes to agy: "none" (bridge off),
-	 *  "all" (every registered non-core-builtin tool incl. other Ask*
-	 *  delegations; pi 1.x builtin MCP/discovery tools ride the proxied pair on
-	 *  both engines, and ACP declares the seven default builtins directly;
-	 *  default - users expect the bridge working out of the box, and the
-	 *  "mcp" surface serves an empty catalog on installs without
-	 *  pi-mcp-adapter), "mcp" (pi-mcp-adapter tools, pi 1.x builtin MCP and
-	 *  tool_search tools + skills bridge only). */
+	 *  "all" (every registered non-core-builtin extension tool incl. other Ask*
+	 *  delegations and Pi 1.x builtin MCP/discovery tools; Pi's seven default
+	 *  file/shell builtins stay off by default so agy uses its fast native
+	 *  tools replayed as Pi cards instead of triggering agy's per-call MCP
+	 *  safety LLM monitor — opt back in via bridgeBuiltins / AGY_BRIDGE_BUILTINS=1),
+	 *  "mcp" (pi-mcp-adapter tools, pi 1.x builtin MCP and tool_search tools +
+	 *  skills bridge only). */
 	bridgeTools: BridgeTools;
+	/** Also bridge Pi's seven default file/shell builtins (read, bash, edit,
+	 *  write, grep, find, ls) when bridgeTools is "all". Default false: agy
+	 *  1.5.21+ runs its own native tools in milliseconds (replayed as Pi cards)
+	 *  whereas MCP calls to pi-bridge trigger agy's blocking sir_flash_lite
+	 *  safety monitor (+0.7–1.4s serial per tool call). Env AGY_BRIDGE_BUILTINS
+	 *  wins over the file. */
+	bridgeBuiltins: boolean;
 	/** Extra pi tool names that get the long (120s) synchronous escalation
 	 *  window, in addition to delegation-shaped names (subagent_run,
 	 *  agent_spawn/agent_wait, *delegate*; issue #6). For custom tools that
@@ -192,6 +199,7 @@ const DEFAULTS: AgyConfig = {
 	readOnly: false,
 	skipPermissions: false,
 	bridgeTools: "all",
+	bridgeBuiltins: false,
 	digest: true,
 	systemPrompt: true,
 	turnTimeoutMin: 0, // placeholder: the real default is resolved per loadConfig call (defaultTurnTimeoutMin)
@@ -355,6 +363,11 @@ export function loadConfig(configFile: string = configPath()): AgyConfig {
 				return DEFAULTS.bridgeTools;
 			})();
 
+	const envBridgeBuiltins = process.env.AGY_BRIDGE_BUILTINS;
+	const bridgeBuiltins = envBridgeBuiltins !== undefined
+		? ["1", "true", "on"].includes(envBridgeBuiltins.trim().toLowerCase())
+		: parseBoolish(file.bridgeBuiltins, "bridgeBuiltins", DEFAULTS.bridgeBuiltins, parseWarnings);
+
 	// Extra long-window tool names for the bridge escalation (issue #6).
 	// Comma-separated in the env; junk entries and junk shapes are dropped,
 	// not fatal - loadConfig runs per bridge call and must never throw.
@@ -426,6 +439,7 @@ export function loadConfig(configFile: string = configPath()): AgyConfig {
 		readOnly,
 		skipPermissions,
 		bridgeTools,
+		bridgeBuiltins,
 		escalateLongTools,
 		digest,
 		systemPrompt,

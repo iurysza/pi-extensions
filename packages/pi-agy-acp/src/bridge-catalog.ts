@@ -61,10 +61,15 @@ export function serializeToolSchema(parameters?: object): object {
  * the CURRENT Pi active set: /mcp and pi.setActiveTools() can change it mid-session.
  * A stale tools/call must not bypass a disabled Pi tool. */
 export function bridgedPiTools(
-	all: BridgeToolInfo[], active: readonly string[], mode: BridgeTools, hidden: ReadonlySet<string>,
+	all: BridgeToolInfo[],
+	active: readonly string[],
+	mode: BridgeTools,
+	hidden: ReadonlySet<string>,
+	opts: { includeBuiltins?: boolean } = {},
 ): BridgeToolInfo[] {
 	if (mode === "none") return [];
 	const enabled = new Set(active);
+	const includeBuiltins = opts.includeBuiltins === true;
 	return all.filter((tool) =>
 		enabled.has(tool.name) && !hidden.has(tool.name) &&
 		// Never bridge the bridge's own tools.
@@ -74,16 +79,18 @@ export function bridgedPiTools(
 			// bridges (scripts reach the rest pi-side); the info/call pair covers
 			// tools the engine should not call directly. Builtin MCP/discovery
 			// tools run pi-side, so they ride the pair here too (#34).
-			? tool.name === "codemode" || !isCoreBuiltin(tool)
+			? tool.name === "codemode" || (!isCoreBuiltin(tool) && !PI_DEFAULT_TOOLS.has(tool.name))
 			: mode === "mcp"
 				? /pi-mcp-adapter/.test(tool.sourceInfo?.source ?? "") || isBuiltinMcp(tool)
-				// agy's native tool calls execute agy-side (provider Gate C), so
-				// pi's tools would be unreachable pi-side and long commands would
-				// bypass the poll machinery entirely: declare pi's seven default
-				// builtins directly. Other core builtins (codemode, ...) stay
-				// codemode-mode-only. Builtin MCP/discovery tools run pi-side, so
-				// they bridge like any extension tool.
-				: !isCoreBuiltin(tool) || PI_DEFAULT_TOOLS.has(tool.name)),
+				// Default "all" mode bridges Pi's extension and MCP/discovery tools
+				// while letting agy run its own fast native file/shell tools (replayed
+				// as real Pi cards via src/replay/). Bridging Pi's seven default
+				// builtins triggers agy's blocking sir_flash_lite LLM safety monitor
+				// on every single read/ls/grep/bash call (+0.7-1.4s serial overhead).
+				// Opt back in via bridgeBuiltins / AGY_BRIDGE_BUILTINS=1.
+				: includeBuiltins
+					? !isCoreBuiltin(tool) || PI_DEFAULT_TOOLS.has(tool.name)
+					: !isCoreBuiltin(tool) && !PI_DEFAULT_TOOLS.has(tool.name)),
 	);
 }
 
