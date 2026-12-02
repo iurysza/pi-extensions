@@ -1,0 +1,60 @@
+{
+  "agy": "1.5.21",
+  "description": "User MCP server call (playwright) through call_mcp_tool",
+  "frames": [
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "call_18038249060744919475",
+      "name": "call_mcp_tool",
+      "args": {
+        "Arguments": {
+          "url": "https://example.com"
+        },
+        "ServerName": "playwright",
+        "ToolName": "browser_navigate"
+      },
+      "status": "in_progress",
+      "kind": "execute",
+      "title": "MCP Tool browser_navigate",
+      "rawInput": {
+        "Arguments": {
+          "url": "https://example.com"
+        },
+        "ServerName": "playwright",
+        "ToolName": "browser_navigate"
+      }
+    },
+    {
+      "sessionUpdate": "tool_call_update",
+      "toolCallId": "call_18038249060744919475",
+      "name": "call_mcp_tool",
+      "args": {
+        "Arguments": {
+          "url": "https://example.com"
+        },
+        "ServerName": "playwright",
+        "ToolName": "browser_navigate"
+      },
+      "status": "completed",
+      "kind": "execute",
+      "title": "MCP Tool browser_navigate",
+      "rawInput": {
+        "Arguments": {
+          "url": "https://example.com"
+        },
+        "ServerName": "playwright",
+        "ToolName": "browser_navigate"
+      },
+      "rawOutput": "### Ran Playwright code\n```js\nawait page.goto('https://example.com');\n```\n### Page\n- Page URL: https://example.com/\n- Page Title: Example Domain\n### Snapshot\n- [Snapshot](.playwright-mcp/page-2026-12-01T22-51-07-836Z.yml)",
+      "content": [
+        {
+          "type": "content",
+          "content": {
+            "type": "text",
+            "text": "### Ran Playwright code\n```js\nawait page.goto('https://example.com');\n```\n### Page\n- Page URL: https://example.com/\n- Page Title: Example Domain\n### Snapshot\n- [Snapshot](.playwright-mcp/page-2026-12-01T22-51-07-836Z.yml)"
+          }
+        }
+      ]
+    }
+  ]
+}

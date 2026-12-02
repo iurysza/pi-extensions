@@ -1,0 +1,61 @@
+{
+  "agy": "1.5.21",
+  "description": "Native edit_file: completed with a diff content block (full file old/new)",
+  "frames": [
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "call_9137332159030790661",
+      "name": "edit_file",
+      "args": {
+        "Path": "/work/notes.txt",
+        "Replacement": "beta line one",
+        "Target": "alpha line one"
+      },
+      "status": "in_progress",
+      "kind": "edit",
+      "title": "File notes.txt",
+      "locations": [
+        {
+          "path": "/work/notes.txt"
+        }
+      ],
+      "rawInput": {
+        "Path": "/work/notes.txt",
+        "Replacement": "beta line one",
+        "Target": "alpha line one"
+      }
+    },
+    {
+      "sessionUpdate": "tool_call_update",
+      "toolCallId": "call_9137332159030790661",
+      "name": "edit_file",
+      "args": {
+        "Path": "/work/notes.txt",
+        "Replacement": "beta line one",
+        "Target": "alpha line one"
+      },
+      "status": "completed",
+      "kind": "edit",
+      "title": "File notes.txt",
+      "locations": [
+        {
+          "path": "/work/notes.txt"
+        }
+      ],
+      "rawInput": {
+        "Path": "/work/notes.txt",
+        "Replacement": "beta line one",
+        "Target": "alpha line one"
+      },
+      "rawOutput": {},
+      "content": [
+        {
+          "type": "diff",
+          "path": "/work/notes.txt",
+          "newText": "beta line one\nsecond line\nthird line with alpha\n",
+          "oldText": "alpha line one\nsecond line\nthird line with alpha\n"
+        }
+      ]
+    }
+  ]
+}

@@ -7,7 +7,10 @@ export const CURSOR_REPLAY_CONSUME = "@iurysza/pi-ext/cursor-replay/consume/v1";
 export const CURSOR_REPLAY_TOOL_NAMES = ["read", "bash", "edit", "write", "grep", "find", "ls"] as const;
 
 const REPLAY_TOOL_NAMES = new Set<string>(CURSOR_REPLAY_TOOL_NAMES);
-const REPLAY_ID_PREFIX = "cursor-replay-";
+// One consume protocol, one producer per id prefix: pi-cursor-sdk owns
+// `cursor-replay-*`, pi-agy-acp owns `agy-replay-*`. A producer ignores ids that
+// are not its own, so the host asks them all and exactly one answers.
+const REPLAY_ID_PREFIXES = ["cursor-replay-", "agy-replay-"] as const;
 
 export interface CursorReplayResult {
   content: Array<Record<string, unknown>>;
@@ -42,15 +45,20 @@ function parseDelivery(
   return delivery as CursorReplayDelivery;
 }
 
+/** Provider label for error text, from the replay id prefix. */
+export function replayProviderLabel(toolCallId: string): string {
+  return toolCallId.startsWith("agy-replay-") ? "agy" : "Cursor";
+}
+
 function replayErrorMessage(delivery: CursorReplayDelivery): string {
   for (const entry of delivery.result.content) {
     if (entry.type === "text" && typeof entry.text === "string" && entry.text.trim()) return entry.text.trim();
   }
-  return `Recorded Cursor ${delivery.toolName} replay failed`;
+  return `Recorded ${replayProviderLabel(delivery.toolCallId)} ${delivery.toolName} replay failed`;
 }
 
 export function isCursorReplayCall(toolCallId: string): boolean {
-  return toolCallId.startsWith(REPLAY_ID_PREFIX);
+  return REPLAY_ID_PREFIXES.some((prefix) => toolCallId.startsWith(prefix));
 }
 
 export function createCursorReplayBroker(events: ExtensionAPI["events"]) {
@@ -84,7 +92,7 @@ export function createCursorReplayBroker(events: ExtensionAPI["events"]) {
     consume(toolCallId: string, toolName: string): CursorReplayResult | undefined {
       if (!isCursorReplayCall(toolCallId)) return undefined;
       if (!REPLAY_TOOL_NAMES.has(toolName)) {
-        throw new Error(`Cursor replay cannot target unsupported tool ${toolName}.`);
+        throw new Error(`${replayProviderLabel(toolCallId)} replay cannot target unsupported tool ${toolName}.`);
       }
 
       let delivery: CursorReplayDelivery | undefined;
@@ -98,13 +106,18 @@ export function createCursorReplayBroker(events: ExtensionAPI["events"]) {
         },
       });
       if (!delivery) {
-        throw new Error(`No recorded Cursor ${toolName} result was available. This replay-only call never executes the underlying tool.`);
+        throw new Error(`No recorded ${replayProviderLabel(toolCallId)} ${toolName} result was available. This replay-only call never executes the underlying tool.`);
       }
-      if (delivery.isError) throw new Error(replayErrorMessage(delivery));
+      // A recorded failure is returned as an error result, not thrown: a throw
+      // would drop `terminate`, and Pi would call the provider back after a
+      // finished turn.
       return {
-        content: delivery.result.content,
+        content: delivery.isError
+          ? [{ type: "text" as const, text: replayErrorMessage(delivery) }]
+          : delivery.result.content,
         details: delivery.result.details,
         terminate: delivery.result.terminate ?? true,
+        ...(delivery.isError ? { isError: true } : {}),
       };
     },
     dispose() {

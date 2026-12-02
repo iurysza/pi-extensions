@@ -1,0 +1,54 @@
+{
+  "agy": "1.5.21",
+  "description": "Native read_file: completed, content wrapped in 'Showing lines' header with N: prefixes",
+  "frames": [
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "call_3498419979641910891",
+      "name": "read_file",
+      "args": {
+        "Path": "/work/notes.txt"
+      },
+      "status": "in_progress",
+      "kind": "read",
+      "title": "File notes.txt",
+      "locations": [
+        {
+          "path": "/work/notes.txt"
+        }
+      ],
+      "rawInput": {
+        "Path": "/work/notes.txt"
+      }
+    },
+    {
+      "sessionUpdate": "tool_call_update",
+      "toolCallId": "call_3498419979641910891",
+      "name": "read_file",
+      "args": {
+        "Path": "/work/notes.txt"
+      },
+      "status": "completed",
+      "kind": "read",
+      "title": "File notes.txt",
+      "locations": [
+        {
+          "path": "/work/notes.txt"
+        }
+      ],
+      "rawInput": {
+        "Path": "/work/notes.txt"
+      },
+      "rawOutput": "Showing lines 1-3 of 3\n1: alpha line one\n2: second line\n3: third line with alpha",
+      "content": [
+        {
+          "type": "content",
+          "content": {
+            "type": "text",
+            "text": "Showing lines 1-3 of 3\n1: alpha line one\n2: second line\n3: third line with alpha"
+          }
+        }
+      ]
+    }
+  ]
+}

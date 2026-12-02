@@ -1,0 +1,34 @@
+{
+  "agy": "1.5.21",
+  "description": "Native search_web: completed with no content and no rawOutput",
+  "frames": [
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "call_8996912033575621580",
+      "name": "search_web",
+      "args": {
+        "query": "antigravity cli"
+      },
+      "status": "in_progress",
+      "kind": "search",
+      "title": "\"antigravity cli\" on Web",
+      "rawInput": {
+        "query": "antigravity cli"
+      }
+    },
+    {
+      "sessionUpdate": "tool_call_update",
+      "toolCallId": "call_8996912033575621580",
+      "name": "search_web",
+      "args": {
+        "query": "antigravity cli"
+      },
+      "status": "completed",
+      "kind": "search",
+      "title": "\"antigravity cli\" on Web",
+      "rawInput": {
+        "query": "antigravity cli"
+      }
+    }
+  ]
+}

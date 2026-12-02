@@ -1,0 +1,55 @@
+{
+  "agy": "1.5.21",
+  "description": "Native run_command with a non-zero exit: still status completed, exit_code 1",
+  "frames": [
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "call_12790975350911574924",
+      "name": "run_command",
+      "args": {
+        "CommandLine": "ls /definitely/not/here",
+        "WaitMsBeforeAsync": 5000,
+        "toolSummary": "List nonexistent directory path"
+      },
+      "status": "in_progress",
+      "kind": "execute",
+      "title": "ls /definitely/not/here",
+      "rawInput": {
+        "CommandLine": "ls /definitely/not/here",
+        "WaitMsBeforeAsync": 5000,
+        "toolSummary": "List nonexistent directory path"
+      }
+    },
+    {
+      "sessionUpdate": "tool_call_update",
+      "toolCallId": "call_12790975350911574924",
+      "name": "run_command",
+      "args": {
+        "CommandLine": "ls /definitely/not/here",
+        "WaitMsBeforeAsync": 5000,
+        "toolSummary": "List nonexistent directory path"
+      },
+      "status": "completed",
+      "kind": "execute",
+      "title": "ls /definitely/not/here",
+      "rawInput": {
+        "CommandLine": "ls /definitely/not/here",
+        "WaitMsBeforeAsync": 5000,
+        "toolSummary": "List nonexistent directory path"
+      },
+      "rawOutput": {
+        "output": "Created At: 2026-12-01T23:47:51+01:00\nCompleted At: 2026-12-01T23:47:52+01:00\nCommand exited with code 1.\n\nCommand output:\nls: /definitely/not/here: No such file or directory\r\n",
+        "exit_code": 1
+      },
+      "content": [
+        {
+          "type": "content",
+          "content": {
+            "type": "text",
+            "text": "Created At: 2026-12-01T23:47:51+01:00\nCompleted At: 2026-12-01T23:47:52+01:00\nCommand exited with code 1.\n\nCommand output:\nls: /definitely/not/here: No such file or directory\r\n"
+          }
+        }
+      ]
+    }
+  ]
+}

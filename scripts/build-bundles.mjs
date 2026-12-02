@@ -48,6 +48,7 @@ export const ENTRIES = [
   { pkg: "pi-ext", slug: "handoff", loader: "extensions/handoff/index.ts", main: "extensions/handoff/main.ts" },
   { pkg: "pi-cursor-cloud", slug: "pi-cursor-cloud", loader: "src/index.ts", main: "src/main.ts" },
   { pkg: "pi-token-tank", slug: "pi-token-tank", loader: "src/index.ts", main: "src/main.ts" },
+  { pkg: "pi-agy-acp", slug: "pi-agy-acp", loader: "src/index.ts", main: "src/main.ts" },
 ];
 
 /** Must never be reachable through static imports from a bundled entry. */

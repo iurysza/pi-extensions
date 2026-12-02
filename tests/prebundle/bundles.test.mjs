@@ -51,7 +51,7 @@ test("each bundled entry is a loader that Pi already loads", () => {
 });
 
 test("every copy of the loader helper is the same", () => {
-  const copies = ["packages/pi-ext/extensions/shared/prebundle.ts", "packages/pi-cursor-sdk/src/prebundle.ts", "packages/pi-cursor-cloud/src/prebundle.ts", "packages/pi-token-tank/src/prebundle.ts"].map((path) => readFileSync(join(root, path), "utf8"));
+  const copies = ["packages/pi-ext/extensions/shared/prebundle.ts", "packages/pi-cursor-sdk/src/prebundle.ts", "packages/pi-cursor-cloud/src/prebundle.ts", "packages/pi-token-tank/src/prebundle.ts", "packages/pi-agy-acp/src/prebundle.ts"].map((path) => readFileSync(join(root, path), "utf8"));
   assert.ok(copies.every((copy) => copy === copies[0]));
 });
 

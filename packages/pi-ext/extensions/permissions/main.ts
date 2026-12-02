@@ -31,6 +31,7 @@ import {
 	PERMISSION_RESOLVED_EVENT,
 	type PermissionRequestPayload,
 } from "./events.js";
+import { isCursorReplayCall } from "../tool-presentation/cursor-replay-broker.js";
 import { loadProjectRules, loadSettings, normalizeMode, saveSettings } from "./settings.js";
 
 export type { PermissionMode } from "./types.js";
@@ -175,6 +176,11 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("tool_call", async (event, ctx) => {
+		// Replay cards (agy-replay-*, cursor-replay-*) are display-only records of
+		// work a provider's own agent already did. Judging them would ask about a
+		// finished command (and "No" aborts the live turn) or replace the real
+		// output with a fake block.
+		if (isCursorReplayCall(event.toolCallId)) return undefined;
 		return evaluateToolCall(event.toolName, event.input, permissionMode, ctx, {
 			onRequest: (payload) => {
 				pi.events.emit(PERMISSION_REQUEST_EVENT, payload);

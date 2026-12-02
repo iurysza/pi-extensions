@@ -1,0 +1,584 @@
+// Config tests: bridgeTools and boolean knobs round-trip through load/save and
+// unrelated saves never clobber them (the merge regression class).
+
+import { test } from "vitest";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { configWarningsMessage, loadConfig, saveConfig } from "../src/config.js";
+
+function tmpConfig(): string {
+	return path.join(fs.mkdtempSync(path.join(os.tmpdir(), "agy-cfg-")), "config.json");
+}
+
+/** Clear every AGY_* env var loadConfig reads; restores them after. Boolean
+ *  file-path tests must not inherit ambient env overrides (issue #23). */
+function withoutAgyEnvs(run: () => void): void {
+	const keys = [
+		"AGY_DIGEST",
+		"AGY_SYSTEM_PROMPT",
+		"AGY_SKIP_PERMISSIONS",
+		"AGY_READONLY",
+		"AGY_ACP_SESSION_RETRY",
+		"AGY_TURN_TIMEOUT_MIN",
+		"AGY_INACTIVITY_TIMEOUT_MIN",
+		"AGY_HANDOFF",
+	] as const;
+	const prevs = keys.map((k) => [k, process.env[k]] as const);
+	for (const k of keys) delete process.env[k];
+	try {
+		run();
+	} finally {
+		for (const [k, prev] of prevs) {
+			if (prev === undefined) delete process.env[k];
+			else process.env[k] = prev;
+		}
+	}
+}
+
+/** Pin process.stdout.isTTY for the duration of run(): the TTY-aware turn-cap
+ *  default must not depend on ambient stdio (CI, piped vitest, TTY shells). */
+function stubTTY(value: boolean | undefined, run: () => void): void {
+	const out = process.stdout as unknown as { isTTY?: boolean };
+	const prev = out.isTTY;
+	out.isTTY = value;
+	try {
+		run();
+	} finally {
+		if (prev === undefined) delete out.isTTY;
+		else out.isTTY = prev;
+	}
+}
+
+test("config: defaults select the full bridge surface", () => {
+	const p = tmpConfig();
+	try {
+		const c = loadConfig(p);
+		assert.equal(c.bridgeTools, "all");
+	} finally {
+		fs.rmSync(path.dirname(p), { recursive: true, force: true });
+	}
+});
+
+test("config: bridgeTools round-trips through load/save", () => {
+	const p = tmpConfig();
+	try {
+		for (const surface of ["all", "mcp", "none", "codemode"] as const) {
+			saveConfig({ bridgeTools: surface }, p);
+			assert.equal(loadConfig(p).bridgeTools, surface);
+		}
+	} finally {
+		fs.rmSync(path.dirname(p), { recursive: true, force: true });
+	}
+});
+
+test("config: AGY_BRIDGE_TOOLS accepts codemode", () => {
+	const p = tmpConfig();
+	try {
+		process.env.AGY_BRIDGE_TOOLS = "codemode";
+		assert.equal(loadConfig(p).bridgeTools, "codemode");
+		process.env.AGY_BRIDGE_TOOLS = "CODEMODE";
+		assert.equal(loadConfig(p).bridgeTools, "codemode");
+		process.env.AGY_BRIDGE_TOOLS = "garbage";
+		const c = loadConfig(p);
+		assert.equal(c.bridgeTools, "all");
+		assert.ok((c.parseWarnings ?? []).some((w) => w.includes("bridgeTools")), "junk mode warns");
+	} finally {
+		delete process.env.AGY_BRIDGE_TOOLS;
+		fs.rmSync(path.dirname(p), { recursive: true, force: true });
+	}
+});
+
+test("config: unrelated save does not clobber bridgeTools", () => {
+	const p = tmpConfig();
+	try {
+		saveConfig({ bridgeTools: "none" }, p);
+		saveConfig({ mode: "plan" }, p);
+		const c = loadConfig(p);
+		assert.equal(c.bridgeTools, "none");
+		assert.equal(c.mode, "plan");
+	} finally {
+		fs.rmSync(path.dirname(p), { recursive: true, force: true });
+	}
+});
+
+test("config: invalid bridgeTools value falls back to the default surface", () => {
+	const p = tmpConfig();
+	try {
+		saveConfig({ bridgeTools: "bogus" as never }, p);
+		assert.equal(loadConfig(p).bridgeTools, "all");
+	} finally {
+		fs.rmSync(path.dirname(p), { recursive: true, force: true });
+	}
+});
+
+test("config: digest defaults on (self-gating) and round-trips through load/save", () => {
+	const p = tmpConfig();
+	try {
+		assert.equal(loadConfig(p).digest, true);
+		saveConfig({ digest: false }, p);
+		assert.equal(loadConfig(p).digest, false);
+		saveConfig({ mode: "plan" }, p);
+		assert.equal(loadConfig(p).digest, false);
+	} finally {
+		fs.rmSync(path.dirname(p), { recursive: true, force: true });
+	}
+});
+
+test("config: systemPrompt defaults on and round-trips through load/save", () => {
+	const p = tmpConfig();
+	try {
+		assert.equal(loadConfig(p).systemPrompt, true);
+		saveConfig({ systemPrompt: false }, p);
+		assert.equal(loadConfig(p).systemPrompt, false);
+		saveConfig({ mode: "plan" }, p);
+		assert.equal(loadConfig(p).systemPrompt, false);
+	} finally {
+		fs.rmSync(path.dirname(p), { recursive: true, force: true });
+	}
+});
+
+// --- issue #23: config.json boolean keys accept the /agy vocabulary -------
+// The README and /agy speak on/off, so hand editors write "off"/"false" as
+// STRINGS. Any non-empty string is truthy, which silently enabled every
+// option the user tried to disable. Strings now parse; junk falls back to
+// the per-key default and surfaces a parse warning (surfaced by /agy doctor).
+
+test("config: string booleans parse per the /agy vocabulary (issue #23)", () => {
+	const p = tmpConfig();
+	try {
+		withoutAgyEnvs(() => {
+			fs.writeFileSync(
+				p,
+				JSON.stringify({
+					digest: "false",
+					systemPrompt: "0",
+					skipPermissions: "false",
+					readOnly: "off",
+					acp: { sessionRetryOnTimeout: "on" },
+				}),
+			);
+			const c = loadConfig(p);
+			assert.equal(c.digest, false);
+			assert.equal(c.systemPrompt, false);
+			assert.equal(c.skipPermissions, false);
+			assert.equal(c.readOnly, false);
+			assert.equal(c.acp.sessionRetryOnTimeout, true);
+			assert.equal(c.parseWarnings, undefined);
+		});
+	} finally {
+		fs.rmSync(path.dirname(p), { recursive: true, force: true });
+	}
+});
+
+test("config: boolean junk falls back to the per-key default with a parse warning (issue #23)", () => {
+	const p = tmpConfig();
+	try {
+		withoutAgyEnvs(() => {
+			// Per-key defaults: skipPermissions false, digest true, systemPrompt true.
+			const cases: Array<[string, unknown, boolean]> = [
+				["skipPermissions", "maybe", false],
+				["digest", 7, true],
+				["digest", "", true],
+				["systemPrompt", [], true],
+			];
+			for (const [key, junk, expectedDefault] of cases) {
+				fs.writeFileSync(p, JSON.stringify({ [key]: junk }));
+				const c = loadConfig(p);
+				assert.equal(c[key as "digest"], expectedDefault, `${key} must fall back to its default`);
+				assert.ok(c.parseWarnings?.some((w) => w.includes(key)), `${key} junk must warn`);
+			}
+			// null is absent-like: falls back silently, no warning.
+			fs.writeFileSync(p, JSON.stringify({ digest: null }));
+			const c = loadConfig(p);
+			assert.equal(c.digest, true);
+			assert.equal(c.parseWarnings, undefined);
+		});
+	} finally {
+		fs.rmSync(path.dirname(p), { recursive: true, force: true });
+	}
+});
+
+test("config: acp.sessionRetryOnTimeout accepts string booleans (issue #23)", () => {
+	const p = tmpConfig();
+	try {
+		withoutAgyEnvs(() => {
+			fs.writeFileSync(p, JSON.stringify({ acp: { sessionRetryOnTimeout: "on" } }));
+			assert.equal(loadConfig(p).acp.sessionRetryOnTimeout, true);
+			fs.writeFileSync(p, JSON.stringify({ acp: { sessionRetryOnTimeout: "1" } }));
+			assert.equal(loadConfig(p).acp.sessionRetryOnTimeout, true);
+			fs.writeFileSync(p, JSON.stringify({ acp: { sessionRetryOnTimeout: "false" } }));
+			assert.equal(loadConfig(p).acp.sessionRetryOnTimeout, false);
+			fs.writeFileSync(p, JSON.stringify({ acp: { sessionRetryOnTimeout: "junk" } }));
+			const c = loadConfig(p);
+			assert.equal(c.acp.sessionRetryOnTimeout, false);
+			assert.ok(c.parseWarnings?.some((w) => w.includes("acp.sessionRetryOnTimeout")));
+		});
+	} finally {
+		fs.rmSync(path.dirname(p), { recursive: true, force: true });
+	}
+});
+
+test("config: parse warnings stay in memory and user values stay untouched on disk (issue #23)", () => {
+	const p = tmpConfig();
+	try {
+		withoutAgyEnvs(() => {
+			fs.writeFileSync(p, JSON.stringify({ digest: "junk" }));
+			const c = loadConfig(p);
+			assert.equal(c.parseWarnings?.length, 1);
+			// An unrelated toggle must not rewrite the user's hand-edited value
+			// and must never persist the in-memory warnings field.
+			saveConfig({ mode: "plan" }, p);
+			const onDisk = JSON.parse(fs.readFileSync(p, "utf8"));
+			assert.equal(onDisk.digest, "junk");
+			assert.equal("parseWarnings" in onDisk, false);
+		});
+	} finally {
+		fs.rmSync(path.dirname(p), { recursive: true, force: true });
+	}
+});
+
+test("config: non-string enum values fall back instead of throwing (issue #23 review)", () => {
+	const p = tmpConfig();
+	try {
+		withoutAgyEnvs(() => {
+			fs.writeFileSync(
+				p,
+				JSON.stringify({
+					bridgeTools: true,
+					approvals: { gateMode: 1, mode: 2 },
+				}),
+			);
+			const c = loadConfig(p);
+			assert.equal(c.bridgeTools, "all");
+			assert.equal(c.approvals.gateMode, "auto");
+			assert.equal(c.approvals.mode, "ask");
+		});
+	} finally {
+		fs.rmSync(path.dirname(p), { recursive: true, force: true });
+	}
+});
+
+test("config: AGY_SYSTEM_PROMPT env overrides the file in both directions", () => {
+	const p = tmpConfig();
+	const prev = process.env.AGY_SYSTEM_PROMPT;
+	try {
+		saveConfig({ systemPrompt: true }, p);
+		process.env.AGY_SYSTEM_PROMPT = "off";
+		assert.equal(loadConfig(p).systemPrompt, false);
+		saveConfig({ systemPrompt: false }, p);
+		process.env.AGY_SYSTEM_PROMPT = "on";
+		assert.equal(loadConfig(p).systemPrompt, true);
+	} finally {
+		if (prev === undefined) delete process.env.AGY_SYSTEM_PROMPT;
+		else process.env.AGY_SYSTEM_PROMPT = prev;
+		fs.rmSync(path.dirname(p), { recursive: true, force: true });
+	}
+});
+
+test("config: turn caps default TTY-aware (headless 20m) and round-trip", () => {
+	const p = tmpConfig();
+	const prev = process.env.AGY_TURN_TIMEOUT_MIN;
+	try {
+		delete process.env.AGY_TURN_TIMEOUT_MIN;
+		// Headless branch pinned explicitly: the default must not depend on
+		// ambient stdio (CI, piped vitest, TTY shells).
+		stubTTY(false, () => {
+			const c = loadConfig(p);
+			assert.equal(c.turnTimeoutMin, 20);
+			assert.equal(c.inactivityTimeoutMin, 5);
+		});
+		saveConfig({ turnTimeoutMin: 45, inactivityTimeoutMin: 0 }, p);
+		const next = loadConfig(p);
+		assert.equal(next.turnTimeoutMin, 45);
+		assert.equal(next.inactivityTimeoutMin, 0);
+	} finally {
+		if (prev === undefined) delete process.env.AGY_TURN_TIMEOUT_MIN;
+		else process.env.AGY_TURN_TIMEOUT_MIN = prev;
+		fs.rmSync(path.dirname(p), { recursive: true, force: true });
+	}
+});
+
+test("config: turn cap defaults to 0 when stdout is a TTY", () => {
+	const p = tmpConfig();
+	const prev = process.env.AGY_TURN_TIMEOUT_MIN;
+	try {
+		delete process.env.AGY_TURN_TIMEOUT_MIN;
+		stubTTY(true, () => assert.equal(loadConfig(p).turnTimeoutMin, 0));
+		stubTTY(false, () => assert.equal(loadConfig(p).turnTimeoutMin, 20));
+	} finally {
+		if (prev === undefined) delete process.env.AGY_TURN_TIMEOUT_MIN;
+		else process.env.AGY_TURN_TIMEOUT_MIN = prev;
+		fs.rmSync(path.dirname(p), { recursive: true, force: true });
+	}
+});
+
+test("config: turn cap sanity range 1-1440; out-of-range falls back to the TTY-aware default", () => {
+	const p = tmpConfig();
+	const prev = process.env.AGY_TURN_TIMEOUT_MIN;
+	try {
+		delete process.env.AGY_TURN_TIMEOUT_MIN;
+		stubTTY(false, () => {
+			saveConfig({ turnTimeoutMin: 1440 }, p);
+			assert.equal(loadConfig(p).turnTimeoutMin, 1440);
+			saveConfig({ turnTimeoutMin: 1441 }, p);
+			assert.equal(loadConfig(p).turnTimeoutMin, 20);
+			saveConfig({ turnTimeoutMin: 0.5 }, p);
+			assert.equal(loadConfig(p).turnTimeoutMin, 20);
+		});
+	} finally {
+		if (prev === undefined) delete process.env.AGY_TURN_TIMEOUT_MIN;
+		else process.env.AGY_TURN_TIMEOUT_MIN = prev;
+		fs.rmSync(path.dirname(p), { recursive: true, force: true });
+	}
+});
+
+test("config: invalid turn cap values fall back to the defaults, 0 stays disabled", () => {
+	const p = tmpConfig();
+	const prev = process.env.AGY_TURN_TIMEOUT_MIN;
+	try {
+		delete process.env.AGY_TURN_TIMEOUT_MIN;
+		stubTTY(false, () => {
+			saveConfig({ turnTimeoutMin: -3, inactivityTimeoutMin: "abc" as never }, p);
+			const c = loadConfig(p);
+			assert.equal(c.turnTimeoutMin, 20);
+			assert.equal(c.inactivityTimeoutMin, 5);
+		});
+	} finally {
+		if (prev === undefined) delete process.env.AGY_TURN_TIMEOUT_MIN;
+		else process.env.AGY_TURN_TIMEOUT_MIN = prev;
+		fs.rmSync(path.dirname(p), { recursive: true, force: true });
+	}
+});
+
+test("config: AGY_TURN_TIMEOUT_MIN env overrides the file, 0 disables", () => {
+	const p = tmpConfig();
+	const prev = process.env.AGY_TURN_TIMEOUT_MIN;
+	try {
+		saveConfig({ turnTimeoutMin: 45 }, p);
+		process.env.AGY_TURN_TIMEOUT_MIN = "0";
+		assert.equal(loadConfig(p).turnTimeoutMin, 0);
+		process.env.AGY_TURN_TIMEOUT_MIN = "junk";
+		stubTTY(false, () => assert.equal(loadConfig(p).turnTimeoutMin, 20));
+		// Whitespace-only must fall back too, never read as an explicit 0/disable.
+		process.env.AGY_TURN_TIMEOUT_MIN = "  ";
+		stubTTY(false, () => assert.equal(loadConfig(p).turnTimeoutMin, 20));
+	} finally {
+		if (prev === undefined) delete process.env.AGY_TURN_TIMEOUT_MIN;
+		else process.env.AGY_TURN_TIMEOUT_MIN = prev;
+		fs.rmSync(path.dirname(p), { recursive: true, force: true });
+	}
+});
+
+test("config: string booleans take the /agy vocabulary, JSON numbers 0/1 count (issue #23)", () => {
+	const p = tmpConfig();
+	try {
+		withoutAgyEnvs(() => {
+			fs.writeFileSync(p, JSON.stringify({ skipPermissions: "off", digest: "on", systemPrompt: "0" }));
+			const c = loadConfig(p);
+			assert.equal(c.skipPermissions, false);
+			assert.equal(c.digest, true);
+			assert.equal(c.systemPrompt, false);
+			assert.equal(c.parseWarnings, undefined);
+
+			fs.writeFileSync(p, JSON.stringify({ skipPermissions: 0, digest: 1 }));
+			const n = loadConfig(p);
+			assert.equal(n.skipPermissions, false);
+			assert.equal(n.digest, true);
+			assert.equal(n.parseWarnings, undefined);
+
+			fs.writeFileSync(p, JSON.stringify({ skipPermissions: 2 }));
+			const junk = loadConfig(p);
+			assert.equal(junk.skipPermissions, false, "junk numbers fall back to the safe default");
+			assert.ok(junk.parseWarnings?.some((w) => w.includes("skipPermissions")), "junk number warns");
+		});
+	} finally {
+		fs.rmSync(path.dirname(p), { recursive: true, force: true });
+	}
+});
+
+test("config: env override suppresses the file warning (file value never parsed)", () => {
+	const p = tmpConfig();
+	const prev = process.env.AGY_SKIP_PERMISSIONS;
+	try {
+		fs.writeFileSync(p, JSON.stringify({ skipPermissions: "banana" }));
+		process.env.AGY_SKIP_PERMISSIONS = "0";
+		const c = loadConfig(p);
+		assert.equal(c.skipPermissions, false, "env wins");
+		assert.equal(c.parseWarnings, undefined, "no warning for a value that was never parsed");
+	} finally {
+		if (prev === undefined) delete process.env.AGY_SKIP_PERMISSIONS;
+		else process.env.AGY_SKIP_PERMISSIONS = prev;
+		fs.rmSync(path.dirname(p), { recursive: true, force: true });
+	}
+});
+
+test("config: a hand-carried parseWarnings key never persists through saveConfig", () => {
+	const p = tmpConfig();
+	try {
+		fs.writeFileSync(p, JSON.stringify({ parseWarnings: ["junk"], mode: "plan" }));
+		withoutAgyEnvs(() => saveConfig({ inactivityTimeoutMin: 9 }, p));
+		const raw = JSON.parse(fs.readFileSync(p, "utf8")) as Record<string, unknown>;
+		assert.ok(!("parseWarnings" in raw), "computed warnings must not round-trip to disk");
+		assert.equal(raw.inactivityTimeoutMin, 9);
+	} finally {
+		fs.rmSync(path.dirname(p), { recursive: true, force: true });
+	}
+});
+
+test("config: the startup warning message names the problem and the escape hatch", () => {
+	const msg = configWarningsMessage(['skipPermissions: "banana" is not a recognized boolean (true/false, on/off, 1/0); using default true']);
+	assert.match(msg, /unparseable/);
+	assert.match(msg, /\/agy doctor/);
+	assert.match(configWarningsMessage(["a", "b"]), /2 unparseable values/);
+	assert.match(configWarningsMessage(["a"]), /1 unparseable value(?!s)/);
+});
+
+test("config: saveConfig never persists the turnTimeoutMin placeholder", () => {
+	const p = tmpConfig();
+	const asRecord = (v: unknown) => v as Record<string, unknown>;
+	try {
+		withoutAgyEnvs(() => {
+			// A fresh install (no file at all) stays key-less through a save:
+			// the DEFAULTS 0 is a load-time placeholder and would flip absence
+			// into "cap disabled" (parseCapMinutes reads 0 as off) on the next
+			// load. The return object omits the key at runtime too.
+			let next = asRecord(saveConfig({ digest: true }, p));
+			let raw = asRecord(JSON.parse(fs.readFileSync(p, "utf8")));
+			assert.ok(!("turnTimeoutMin" in raw), `fresh-install save must not invent turnTimeoutMin, got ${JSON.stringify(raw.turnTimeoutMin)}`);
+			assert.ok(!("turnTimeoutMin" in next), "the in-memory return omits the key for an unspecified cap");
+			stubTTY(false, () => assert.equal(loadConfig(p).turnTimeoutMin, 20, "the headless default still resolves on load"));
+			// Absent stays absent on unrelated saves of an existing file.
+			fs.writeFileSync(p, JSON.stringify({ digest: true }));
+			saveConfig({ mode: "plan" }, p);
+			raw = asRecord(JSON.parse(fs.readFileSync(p, "utf8")));
+			assert.ok(!("turnTimeoutMin" in raw), `unrelated save must not invent turnTimeoutMin, got ${JSON.stringify(raw.turnTimeoutMin)}`);
+			// An explicit 0 is deliberate ("cap off") and must survive: the
+			// counter-test against over-stripping, from file and patch alike.
+			fs.writeFileSync(p, JSON.stringify({ turnTimeoutMin: 0 }));
+			saveConfig({ digest: true }, p);
+			assert.equal(asRecord(JSON.parse(fs.readFileSync(p, "utf8"))).turnTimeoutMin, 0);
+			fs.writeFileSync(p, JSON.stringify({ digest: true }));
+			saveConfig({ turnTimeoutMin: 0 }, p);
+			assert.equal(asRecord(JSON.parse(fs.readFileSync(p, "utf8"))).turnTimeoutMin, 0);
+			// An explicit file value survives unrelated saves; a patch persists.
+			fs.writeFileSync(p, JSON.stringify({ turnTimeoutMin: 30 }));
+			saveConfig({ digest: true }, p);
+			assert.equal(asRecord(JSON.parse(fs.readFileSync(p, "utf8"))).turnTimeoutMin, 30);
+			next = asRecord(saveConfig({ turnTimeoutMin: 45 }, p));
+			assert.equal(asRecord(JSON.parse(fs.readFileSync(p, "utf8"))).turnTimeoutMin, 45);
+		});
+	} finally {
+		fs.rmSync(path.dirname(p), { recursive: true, force: true });
+	}
+});
+
+test("config: saveConfig writes through a symlinked config instead of replacing it", () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-cfg-link-"));
+	const real = path.join(dir, "real.json");
+	const link = path.join(dir, "config.json");
+	try {
+		fs.writeFileSync(real, JSON.stringify({ digest: true }));
+		fs.symlinkSync(real, link);
+		withoutAgyEnvs(() => saveConfig({ mode: "plan" }, link));
+		assert.equal(fs.lstatSync(link).isSymbolicLink(), true, "the symlink itself must survive the save");
+		assert.equal((JSON.parse(fs.readFileSync(real, "utf8")) as Record<string, unknown>).mode, "plan", "the write landed in the link target");
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("config: a dangling config symlink is written through, never replaced", () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-cfg-dangle-"));
+	const link = path.join(dir, "config.json");
+	const target = path.join(dir, "target.json");
+	try {
+		// Fresh dotfiles checkout order: the link exists, its target not yet.
+		fs.symlinkSync(target, link);
+		withoutAgyEnvs(() => saveConfig({ mode: "plan" }, link));
+		assert.equal(fs.lstatSync(link).isSymbolicLink(), true, "the dangling symlink must survive the save");
+		assert.equal(fs.lstatSync(target).isFile(), true, "the write created the missing link target");
+		assert.equal((JSON.parse(fs.readFileSync(target, "utf8")) as Record<string, unknown>).mode, "plan");
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("config: a symlink loop fails the write visibly instead of replacing the link", () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-cfg-loop-"));
+	const a = path.join(dir, "config.json");
+	const b = path.join(dir, "other.json");
+	try {
+		fs.symlinkSync(b, a);
+		fs.symlinkSync(a, b);
+		assert.throws(() => withoutAgyEnvs(() => saveConfig({ mode: "plan" }, a)), /ELOOP/);
+		assert.equal(fs.lstatSync(a).isSymbolicLink(), true, "the loop link must survive the failed save");
+		assert.equal(fs.lstatSync(b).isSymbolicLink(), true);
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("config: a fresh install under a symlinked parent dir stays linked", () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-cfg-parent-"));
+	const realDir = path.join(dir, "real");
+	fs.mkdirSync(realDir);
+	const parent = path.join(dir, "linked");
+	fs.symlinkSync(realDir, parent);
+	try {
+		withoutAgyEnvs(() => saveConfig({ digest: true }, path.join(parent, "config.json")));
+		assert.equal(fs.lstatSync(parent).isSymbolicLink(), true, "the parent link must survive the first save");
+		assert.equal(fs.lstatSync(path.join(realDir, "config.json")).isFile(), true, "the file landed inside the real dir");
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("config: handoff mode defaults to digest, env and file opt into sync, junk falls back", () => {
+	const p = tmpConfig();
+	try {
+		withoutAgyEnvs(() => {
+			assert.equal(loadConfig(p).handoff, "digest");
+		});
+		withoutAgyEnvs(() => {
+			process.env.AGY_HANDOFF = "sync";
+			assert.equal(loadConfig(p).handoff, "sync");
+			delete process.env.AGY_HANDOFF;
+		});
+		withoutAgyEnvs(() => {
+			fs.writeFileSync(p, JSON.stringify({ handoff: "sync" }));
+			assert.equal(loadConfig(p).handoff, "sync");
+		});
+		let warned: string[] = [];
+		withoutAgyEnvs(() => {
+			fs.writeFileSync(p, JSON.stringify({ handoff: "stream" }));
+			const c = loadConfig(p);
+			assert.equal(c.handoff, "digest");
+			warned = c.parseWarnings ?? [];
+			assert.ok(warned.some((line) => line.includes("handoff")), "junk handoff must warn");
+		});
+	} finally {
+		fs.rmSync(p, { force: true });
+	}
+});
+
+test("skipPermissions defaults to false; the file and AGY_SKIP_PERMISSIONS opt in", () => {
+	const p = tmpConfig();
+	try {
+		withoutAgyEnvs(() => {
+			assert.equal(loadConfig(p).skipPermissions, false, "no file: prompt in Pi, reject when headless");
+			fs.writeFileSync(p, JSON.stringify({ skipPermissions: true }));
+			assert.equal(loadConfig(p).skipPermissions, true);
+			fs.writeFileSync(p, JSON.stringify({}));
+			process.env.AGY_SKIP_PERMISSIONS = "1";
+			try {
+				assert.equal(loadConfig(p).skipPermissions, true);
+			} finally {
+				delete process.env.AGY_SKIP_PERMISSIONS;
+			}
+		});
+	} finally {
+		fs.rmSync(path.dirname(p), { recursive: true, force: true });
+	}
+});
