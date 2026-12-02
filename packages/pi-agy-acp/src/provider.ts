@@ -22,6 +22,7 @@ import {
 	createAssistantMessageEventStream,
 	getCurrentSystemPrompt,
 	getCurrentTools,
+	renderSystemMessageUpdate,
 	type AssistantMessage,
 	type AssistantMessageEventStream,
 	type JsonValue,
@@ -546,6 +547,11 @@ export function buildContextDigestResult(
 			deltaParts.push(
 				`[tool result: ${m.toolName}${m.isError ? " (error)" : ""}]\n${capToolResultBody(t)}`,
 			);
+			partIdx.push(i);
+		} else if (m.role === "system" && i > 0) {
+			const t = renderSystemMessageUpdate(m).trim();
+			if (!t) continue;
+			deltaParts.push(`[system update]\n${t}`);
 			partIdx.push(i);
 		}
 	}

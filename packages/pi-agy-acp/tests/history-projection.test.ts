@@ -31,11 +31,35 @@ describe("projectHistory", () => {
 		expect(entries[0]!.content).toEqual([{ type: "text", text: "ab" }]);
 	});
 
-	it("excludes system messages and preserves sourceIndex gaps", () => {
-		const { entries } = projectHistory([user("a", 1), { role: "system", content: "sys", timestamp: 2 } as Message, user("b", 3)]);
+	it("excludes the leading system message and tool-only system deltas, preserving sourceIndex gaps", () => {
+		const leading: Message = { role: "system", content: "base prompt", timestamp: 0 };
+		const toolOnly: Message = { role: "system", content: "", toolsRemoved: [{ name: "foo" }], timestamp: 2 };
+		const { entries } = projectHistory([leading, user("a", 1), toolOnly, user("b", 3)]);
 		expect(entries).toHaveLength(2);
-		expect(entries[0]!.sourceIndex).toBe(0);
-		expect(entries[1]!.sourceIndex).toBe(2);
+		expect(entries[0]!.sourceIndex).toBe(1);
+		expect(entries[1]!.sourceIndex).toBe(3);
+	});
+
+	it("forwards mid-session system messages and section updates chronologically", () => {
+		const leading: Message = { role: "system", content: "base prompt", timestamp: 0 };
+		const midText: Message = { role: "system", content: "new rule", timestamp: 2 };
+		const midSections: Message = {
+			role: "system",
+			content: "",
+			sections: { extra: "added dir", old: null },
+			timestamp: 3,
+		};
+		const { entries } = projectHistory([leading, user("a", 1), midText, midSections, user("b", 4)]);
+		expect(entries.map((e) => [e.role, e.sourceIndex])).toEqual([
+			["user", 1],
+			["system", 2],
+			["system", 3],
+			["user", 4],
+		]);
+		expect(entries[1]!.content).toEqual([{ type: "text", text: "new rule" }]);
+		expect(entries[2]!.content).toEqual([
+			{ type: "text", text: 'Updated system prompt section "extra":\n\nadded dir\n\nRemoved system prompt section "old".' },
+		]);
 	});
 
 	it("hashes images over decoded bytes, not base64 text", () => {
@@ -127,5 +151,14 @@ describe("historyInput and serializeHistory", () => {
 		expect(lines[1]).toContain("Do not re-execute");
 		expect(lines[2]).toContain("sha256");
 		expect(JSON.parse(lines[3])).toMatchObject({ role: "user" });
+	});
+
+	it("marks role:system entries as active session updates in serialized framing", () => {
+		const projection = projectHistory([user("a", 1), { role: "system", content: "apply this", timestamp: 2 } as Message]);
+		const out = serializeHistory(projection.entries)!;
+		const lines = out.split("\n");
+		expect(lines).toHaveLength(5);
+		expect(lines[0]).toContain("active session updates");
+		expect(JSON.parse(lines[4])).toMatchObject({ role: "system", content: [{ type: "text", text: "apply this" }] });
 	});
 });

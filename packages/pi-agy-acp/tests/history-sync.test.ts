@@ -104,6 +104,19 @@ describe("planHistorySync decisions", () => {
 		expect(plan.embeddedContext).toBeDefined();
 	});
 
+	it("continues and forwards mid-session system updates in the delta without rebuilding", () => {
+		const leading: Message = { role: "system", content: "base", timestamp: 0 };
+		const midSys: Message = { role: "system", content: "added dir /tmp/ext", timestamp: 3 };
+		const projection = projectHistory([leading, user("a", 1), assistant("r", 2), midSys, user("b", 4)]);
+		const cp = historyCheckpoint(projection, 2);
+		const plan = planHistorySync(projection, { version: 1, epoch: 0, checkpoint: cp });
+		expect(plan.kind).toBe("continue");
+		expect(plan.history.map((e) => [e.role, e.sourceIndex])).toEqual([["system", 3]]);
+		expect(plan.currentUser.map((e) => e.sourceIndex)).toEqual([4]);
+		expect(plan.embeddedContext).toContain("added dir /tmp/ext");
+		expect(plan.embeddedContext).toContain("active session updates");
+	});
+
 	it("rebuilds with named reasons in order", () => {
 		const projection = projectHistory([user("a", 1)]);
 		expect(planHistorySync(projection, { version: 1, epoch: 0, invalidReason: "interrupted" }).reason).toBe("interrupted");

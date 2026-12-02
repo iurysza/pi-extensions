@@ -354,3 +354,15 @@ test("digest result: bound-mode skips do not move deliveredFrom", () => {
 	const r = buildContextDigestResult(msgs, 0, { bound: true, maxChars: 8000 });
 	assert.equal(r.deliveredFrom, 0);
 });
+
+test("digest result: forwards mid-session system updates but skips leading and tool-only system messages", () => {
+	const leading = { role: "system", content: "base prompt", timestamp: 0 } as Message;
+	const toolOnly = { role: "system", content: "", toolsRemoved: [{ name: "foo" }], timestamp: 2 } as Message;
+	const midSys = { role: "system", content: "new rule", sections: { extra: "dir info" }, timestamp: 3 } as Message;
+	const msgs: Message[] = [leading, user("alpha"), asst("agy", "own turn"), toolOnly, midSys, user("beta")];
+	const r = buildContextDigestResult(msgs, 0, { bound: true, maxChars: 8000 });
+	assert.ok(!r.text.includes("base prompt"), "leading system message is shipped via resolveSysPrompt");
+	assert.ok(r.text.includes("[system update]"));
+	assert.ok(r.text.includes("new rule"));
+	assert.ok(r.text.includes('Updated system prompt section "extra"'));
+});
