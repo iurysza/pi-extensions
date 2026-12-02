@@ -41,6 +41,9 @@ import { ACP_MUTATING_TOOLS } from "./native-fileops.js";
 import { isAgyReplayId } from "./replay/map.js";
 import type { AgyReplay } from "./replay/register.js";
 import { HOLD_TIMEOUT, PeekableHandle } from "./replay/peek.js";
+
+/** Text must be quiet this long before the replay hold bound ends a message. */
+const REPLAY_TEXT_QUIET_MS = 1500;
 import { ReplayTurn, type ReplaySink } from "./replay/turn.js";
 import { toAgyEffort, type AgyModelEntry } from "./models.js";
 import { AcpHistorySync, OutboundFrameBudgetError } from "./acp/history-sync.js";
@@ -1418,10 +1421,20 @@ export function collectToolResults(
 	if (pendingIds.length === 0) return [];
 	const pending = new Set(pendingIds);
 	const out: Array<{ toolCallId: string; text: string; isError: boolean; images: Array<{ data: string; mimeType: string }> }> = [];
-	for (const m of messages) {
+	// A replay result can only answer the message that was just parked: the
+	// results of an older, finished turn must never hijack a new prompt.
+	let lastAssistant = -1;
+	for (let i = messages.length - 1; i >= 0; i--) {
+		if (messages[i]!.role === "assistant") {
+			lastAssistant = i;
+			break;
+		}
+	}
+	for (const [i, m] of messages.entries()) {
 		if (m.role !== "toolResult") continue;
 		const id = (m as { toolCallId?: string }).toolCallId;
 		if (!id || !pending.has(id)) continue;
+		if (isAgyReplayId(id) && i < lastAssistant) continue;
 		out.push({
 			toolCallId: id,
 			text: blocksToText(m.content).trim(),
@@ -1663,9 +1676,13 @@ export function consumeActivity(
 	// spawn/message/manage steps regardless of how they render.
 	feats.roster?.fold(activity);
 	switch (activity.type) {
-		case "text":
-			appendText(stream, blocks, activity.delta);
+		case "text": {
+			// A continuation message starts with agy's paragraph break after the
+			// card; the message itself should not.
+			const delta = feats.replay && partial.content.length === 0 ? activity.delta.replace(/^\s+/, "") : activity.delta;
+			if (delta) appendText(stream, blocks, delta);
 			return "continue";
+		}
 		case "thought":
 			// Stream-json: token count only (no body). ACP: thought TEXT deltas —
 			// rendered through the same thinking block pipeline (9.2).
@@ -1815,7 +1832,11 @@ const key = sessionKey(options, cwd);
 	// toolResult would let a throwaway caller consume the live turn, or let
 	// the digest dispatch settle quietly over a stale escalated ack instead
 	// of shipping the handoff.
-	const collectibleIds = ephemeral || (compactionHandoff && !deps.driver.activeHandle)
+	// A retained replay turn needs no live driver turn: compaction can rotate the
+	// conversation after the park, and the reply agy streamed since must still
+	// be read from the retained handle (no agy dispatch).
+	const retainedReplay = !ephemeral && (deps.replay?.holds(deps.roundTrips.pendingIds) ?? false);
+	const collectibleIds = ephemeral || (compactionHandoff && !deps.driver.activeHandle && !retainedReplay)
 		? []
 		: deps.roundTrips.pendingIds;
 	const results = collectToolResults(context.messages, collectibleIds);
@@ -2372,13 +2393,19 @@ const digestDropped = false;
 		log: deps.log,
 	};
 
+	let lastTextAt: number | undefined;
 	const drainTurn = async (h: TurnHandle, peek?: PeekableHandle): Promise<"parked" | undefined> => {
 		const reader = peek ?? new PeekableHandle(h);
 		for (;;) {
 			// Finished replay cards must not wait forever for a slower one: after
 			// the hold bound the message ends and the slow card shows "still
 			// running". The pending read travels with the retained handle.
-			const hold = replay?.holdRemainingMs();
+			let hold = replay?.holdRemainingMs();
+			// Never split a sentence: while text is still arriving, wait for a quiet
+			// moment before ending the message.
+			if (hold !== undefined && lastTextAt !== undefined) {
+				hold = Math.max(hold, REPLAY_TEXT_QUIET_MS - (Date.now() - lastTextAt));
+			}
 			const activity = hold === undefined ? await reader.next() : await reader.nextWithin(hold);
 			if (activity === HOLD_TIMEOUT) {
 				replay!.releaseHeld(replaySink(stream, blocks));
@@ -2387,6 +2414,7 @@ const digestDropped = false;
 			}
 			if (!activity) break;
 			if (activity.type !== "text" && activity.type !== "usage") sawToolOrThought = true;
+			if (activity.type === "text") lastTextAt = Date.now();
 			if (consumeActivity(stream, blocks, activity, diffCtx, cwd, feats) === "parked") {
 				if (replay && replay.parkedIds.length > 0) deps.replay?.retain(replay.parkedIds, reader);
 				return "parked";

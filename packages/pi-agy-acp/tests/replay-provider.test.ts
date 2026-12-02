@@ -18,7 +18,7 @@ import {
 	type SimpleStreamOptions,
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
-import { ToolRoundTrips, createStreamSimple, type NativeDisplayEvent } from "../src/provider.js";
+import { ToolRoundTrips, collectToolResults, createStreamSimple, type NativeDisplayEvent } from "../src/provider.js";
 import { SessionStore } from "../src/sessions.js";
 import type { DriverActivity, DriverTurnRequest, TurnDriver, TurnHandle } from "../src/driver-types.js";
 import { ReplayStore, type ReplayAvailability } from "../src/replay/store.js";
@@ -127,6 +127,7 @@ function replayDeps(availability: ReplayAvailability): AgyReplay {
 		availability: () => availability,
 		retain: (ids, peek) => retention.retain(ids, peek),
 		reclaim: (ids) => retention.reclaim(ids),
+		holds: (ids) => retention.holds(ids),
 		release: () => {
 			retention.clear();
 			book.clear();
@@ -134,7 +135,7 @@ function replayDeps(availability: ReplayAvailability): AgyReplay {
 	};
 }
 
-function setup(availability: ReplayAvailability, onNativeEvent?: (e: NativeDisplayEvent) => void) {
+function setup(availability: ReplayAvailability, onNativeEvent?: (e: NativeDisplayEvent) => void, pendingCompactionHandoff?: Set<string>) {
 	const script = scriptedDriver();
 	const rt = new ToolRoundTrips(script.driver);
 	const replay = replayDeps(availability);
@@ -145,6 +146,7 @@ function setup(availability: ReplayAvailability, onNativeEvent?: (e: NativeDispl
 		roundTrips: rt,
 		replay,
 		onNativeEvent,
+		pendingCompactionHandoff,
 	});
 	const run = (context: TranscriptContext) => streamSimple(model, context, { cwd: "/work" } as unknown as SimpleStreamOptions);
 	return { script, rt, replay, run };
@@ -480,5 +482,117 @@ describe("replay continuation and card timing (round 1)", () => {
 		const calls = toolCalls(final(await drain(stream)));
 		assert.equal(calls.length, 2);
 		for (const c of calls) assert.equal(replay.store.consume(c.id)?.result.terminate, true);
+	});
+
+	test("M1: park, abort, then a fresh prompt dispatches a new agy turn", async () => {
+		const { script, rt, run } = setup(ALL);
+		const first = final(await (async () => {
+			const s = run(userContext("one"));
+			script.push(startOf("run_command.ok"), doneOf("run_command.ok"));
+			return drain(s);
+		})());
+		const ids = toolCalls(first).map((c) => c.id);
+		// Pi aborts before it calls back: the turn ends aborted, and the old
+		// replay ids are still in the transcript. (main.ts drops the ids and the
+		// retained handle on an aborted turn end and on agent_end; this checks the
+		// provider does not depend on that.)
+		rt.failAll("turn ended", { keepReplay: true });
+		const aborted = { ...first, stopReason: "aborted", content: [], errorMessage: "aborted" } as unknown as Message;
+		const second = normalizeContext({
+			systemPrompt: undefined,
+			messages: [
+				{ role: "user", content: "one", timestamp: 1 } as Message,
+				first as unknown as Message,
+				...ids.map((id) => ({ role: "toolResult", toolCallId: id, toolName: "bash", content: [{ type: "text", text: "x" }], isError: false, timestamp: 2 }) as unknown as Message),
+				aborted,
+				{ role: "user", content: "two", timestamp: 3 } as Message,
+			],
+		});
+		const s2 = run(second);
+		script.push({ type: "text", delta: "TWO" });
+		script.end("TWO");
+		const msg = final(await drain(s2));
+		assert.equal(script.runs, 2, "a new agy turn was dispatched");
+		assert.equal(msg.stopReason, "stop");
+		assert.equal((msg.content[0] as { text: string }).text, "TWO");
+	});
+
+	test("M1: only replay results after the last assistant message count", () => {
+		const msgs = [
+			{ role: "assistant", content: [] },
+			{ role: "toolResult", toolCallId: "agy-replay-old-1", content: [{ type: "text", text: "a" }], isError: false },
+			{ role: "assistant", content: [] },
+			{ role: "toolResult", toolCallId: "agy-replay-new-1", content: [{ type: "text", text: "b" }], isError: false },
+			{ role: "toolResult", toolCallId: "bridge-9", content: [{ type: "text", text: "c" }], isError: false },
+		] as unknown as Message[];
+		const got = collectToolResults(msgs, ["agy-replay-old-1", "agy-replay-new-1", "bridge-9"]).map((r) => r.toolCallId);
+		assert.deepEqual(got, ["agy-replay-new-1", "bridge-9"]);
+	});
+
+	test("G4: settle, compact, continue: the reply agy streamed after the park is not lost", async () => {
+		// The session key is derived from the options; an armed set answers for any.
+		class ArmedSet extends Set<string> {
+			armed = false;
+			override has(): boolean {
+				return this.armed;
+			}
+		}
+		const handoff = new ArmedSet();
+		const { script, rt, replay, run } = setup(ALL, undefined, handoff);
+		const first = final(await (async () => {
+			const s = run(userContext("long task"));
+			script.push(startOf("run_command.ok"), doneOf("run_command.ok"));
+			return drain(s);
+		})());
+		const ids = toolCalls(first).map((c) => c.id);
+		// agy finishes while Pi compacts between the tool batches; compaction
+		// rotates the conversation and arms the one-shot handoff.
+		script.push({ type: "text", delta: "Final answer." });
+		script.end("Final answer.");
+		rt.failAll("turn ended", { keepReplay: true });
+		handoff.armed = true;
+		replay.store.consume(ids[0]!);
+		const next = run(continuation(first, "long task", ids));
+		const msg = final(await drain(next));
+		assert.equal(script.runs, 1, "no agy dispatch for the continuation");
+		assert.equal(msg.stopReason, "stop");
+		assert.equal((msg.content[0] as { text: string }).text, "Final answer.");
+	});
+
+	test("hold bound: text still arriving postpones the park", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+		const { script, run } = setup(ALL);
+		const stream = run(userContext("bg"));
+		const events: AssistantMessageEvent[] = [];
+		const done = (async () => {
+			for await (const ev of stream) events.push(ev);
+		})();
+		script.push(startOf("run_command.exit1"), startOf("read_file.ok"), doneOf("read_file.ok"));
+		await vi.advanceTimersByTimeAsync(2800);
+		script.push({ type: "text", delta: "Meanwhile, " });
+		await vi.advanceTimersByTimeAsync(400); // past the 3 s bound, text is fresh
+		assert.equal(events.some((e) => e.type === "done"), false, "no park while text is mid-stream");
+		script.push({ type: "text", delta: "I looked at the file." });
+		await vi.advanceTimersByTimeAsync(2000);
+		await done;
+		const msg = final(events);
+		assert.equal(msg.stopReason, "toolUse");
+		const text = msg.content.filter((c) => c.type === "text").map((c) => (c as { text: string }).text).join("");
+		assert.equal(text, "Meanwhile, I looked at the file.", "the sentence was not split across messages");
+	});
+
+	test("a continuation message does not start with blank lines", async () => {
+		const { script, run } = setup(ALL);
+		const first = final(await (async () => {
+			const s = run(userContext("go"));
+			script.push(startOf("run_command.ok"), doneOf("run_command.ok"));
+			return drain(s);
+		})());
+		const ids = toolCalls(first).map((c) => c.id);
+		const next = run(continuation(first, "go", ids));
+		script.push({ type: "text", delta: "\n\n" }, { type: "text", delta: "\nThe command finished." });
+		script.end("The command finished.");
+		const msg = final(await drain(next));
+		assert.equal((msg.content[0] as { text: string }).text, "The command finished.");
 	});
 });

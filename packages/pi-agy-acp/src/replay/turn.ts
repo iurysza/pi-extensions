@@ -228,6 +228,11 @@ export class ReplayTurn {
 		}
 		for (const call of this.#order) this.deps.store.markTerminate(call.id);
 		this.deps.book.clear();
+		// A redelivery turn inside the same pi message reuses this object: it
+		// must start clean.
+		this.#order = [];
+		this.#heldSince = undefined;
+		this.#parkedIds = [];
 	}
 
 	/** Ids of this message's replay calls parked for the next pass. */

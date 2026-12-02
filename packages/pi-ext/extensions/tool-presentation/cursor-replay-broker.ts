@@ -108,11 +108,16 @@ export function createCursorReplayBroker(events: ExtensionAPI["events"]) {
       if (!delivery) {
         throw new Error(`No recorded ${replayProviderLabel(toolCallId)} ${toolName} result was available. This replay-only call never executes the underlying tool.`);
       }
-      if (delivery.isError) throw new Error(replayErrorMessage(delivery));
+      // A recorded failure is returned as an error result, not thrown: a throw
+      // would drop `terminate`, and Pi would call the provider back after a
+      // finished turn.
       return {
-        content: delivery.result.content,
+        content: delivery.isError
+          ? [{ type: "text" as const, text: replayErrorMessage(delivery) }]
+          : delivery.result.content,
         details: delivery.result.details,
         terminate: delivery.result.terminate ?? true,
+        ...(delivery.isError ? { isError: true } : {}),
       };
     },
     dispose() {

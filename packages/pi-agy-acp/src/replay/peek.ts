@@ -53,6 +53,11 @@ export class TurnRetention {
 		this.#held = { ids: new Set(ids), peek };
 	}
 
+	holds(ids: readonly string[]): boolean {
+		const held = this.#held;
+		return held !== undefined && ids.some((id) => held.ids.has(id));
+	}
+
 	/** The retained handle when one of `ids` was parked; those ids are spent. */
 	reclaim(ids: readonly string[]): PeekableHandle | undefined {
 		const held = this.#held;

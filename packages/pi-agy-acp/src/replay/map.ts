@@ -297,7 +297,7 @@ function neutralResult(plan: ReplayPlan, start: NativeStart, end: NativeEnd, ter
  *  a later card. Otherwise agy ended its turn without ever reporting one. */
 export function unfinishedResult(plan: ReplayPlan, terminate: boolean, background = false): ReplayResult {
 	const text = background
-		? "(still running in the background; its result follows in a later card)"
+		? "(still running in the background when this message ended; a later card shows its result if it finishes)"
 		: "(agy did not report a result for this tool call)";
 	if (plan.toolName === "agy") {
 		return textResult(text, false, terminate, {

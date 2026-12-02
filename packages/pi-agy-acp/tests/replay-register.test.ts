@@ -108,13 +108,32 @@ describe("replay registration", () => {
 		await assert.rejects(() => tool.execute("call_1", {}), /No recorded agy activity/);
 	});
 
-	test("a failed recorded result makes the agy tool throw so Pi marks the card failed", async () => {
+	test("a failed recorded result is an error result that keeps terminate, not a throw", async () => {
 		const t = fakePi();
 		const replay = registerAgyReplay(t.pi);
 		const start = { name: "search_web", args: { query: "q" } };
 		const plan = planReplay(start, "/work", new Set());
-		replay.store.record("agy-replay-n-2", plan, resultFor(plan, start, { status: "failed", message: "rate limited" }, "/work"));
-		await assert.rejects(() => t.tools.get("agy").execute("agy-replay-n-2", {}), /rate limited/);
+		replay.store.record("agy-replay-n-2", plan, resultFor(plan, start, { status: "failed", message: "rate limited" }, "/work", true));
+		const result = await t.tools.get("agy").execute("agy-replay-n-2", {});
+		assert.equal(result.isError, true);
+		assert.equal(result.terminate, true, "a thrown error would have dropped terminate");
+		expect(result.content[0].text).toContain("rate limited");
+	});
+
+	test("M2: built-ins owned by the approval gate replay as neutral cards, not host cards", async () => {
+		const t = fakePi();
+		const gateTool = { name: "bash", parameters: { properties: { __agyGate: {} } } };
+		(t.pi as any).getAllTools = () => [gateTool, { name: "read", parameters: {} }, { name: "edit", parameters: {} }, { name: "write", parameters: {} }];
+		const replay = registerAgyReplay(t.pi);
+		await t.fire("session_start", { reason: "startup" }, { model: { provider: "agy" } });
+		t.hostReady(["read", "bash", "edit", "write"]);
+		assert.deepEqual([...replay.availability().builtins].sort(), ["edit", "read", "write"]);
+		// A bash replay id must not pass the guard even with a recorded result.
+		const start = { name: "run_command", args: { CommandLine: "echo hi" } };
+		const plan = planReplay(start, "/work", new Set(["bash"]));
+		replay.store.record("agy-replay-m2-1", plan, resultFor(plan, start, { status: "completed", output: "hi" }, "/work"));
+		const blocked = (await t.fire("tool_call", { toolCallId: "agy-replay-m2-1", toolName: "bash", input: {} })) as { block?: boolean };
+		assert.equal(blocked?.block, true);
 	});
 
 	test("tool_call guard blocks a replay id the host does not serve", async () => {

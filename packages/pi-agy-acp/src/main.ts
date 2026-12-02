@@ -384,7 +384,10 @@ const activeDriver = (): TurnDriver => acpDriver;
 			{ status: outcome.status, error: outcome.error?.slice(0, 500), aborted: outcome.aborted },
 			outcome.status === "OK" ? "info" : "warn",
 		);
-		roundTrips.failAll(FAIL_REASON_TURN_END, { keepReplay: true });
+		// A settled turn can still be continued after a replay park (Pi calls back
+		// once its hooks are done), unless it ended aborted: then nothing will.
+		roundTrips.failAll(FAIL_REASON_TURN_END, { keepReplay: !outcome.aborted });
+		if (outcome.aborted) dropReplayState();
 		// Closes a poll run that no display event flushed.
 		closePollRun();
 		// Stamp live escalations with the ended turn's conversation: the park
@@ -632,6 +635,13 @@ acpDriver.onTurnEnd = onTurnEnd;
 	});
 	// Native tool replay: real Pi cards for agy's own tool calls (src/replay).
 	const replay = registerAgyReplay(pi);
+	// The agent loop is over (agent_end) or its turn was aborted: no
+	// continuation can arrive, so parked replay ids and the retained handle go.
+	function dropReplayState(): void {
+		replay.release();
+		roundTrips.dropReplay();
+	}
+	pi.on("agent_end", () => dropReplayState());
 	const rawStreamSimple = createStreamSimple({
 		entries,
 		store,

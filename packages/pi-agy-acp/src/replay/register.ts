@@ -7,6 +7,7 @@
 // of each `agy-replay-*` id before it would run the real tool. Without that
 // host, replay falls back to the neutral `agy` card only.
 
+import { GATE_SHADOW_NAMES, gateShadowsNotOwned } from "../approval-gate.js";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { AGY_REPLAY_TOOL_NAME, isAgyReplayId, type ReplayBuiltinName } from "./map.js";
@@ -35,6 +36,8 @@ export interface AgyReplay {
 	 *  turn's handle so the continuation can still read what agy sends, even
 	 *  when the turn settles before Pi calls back. */
 	retain(ids: readonly string[], peek: PeekableHandle): void;
+	/** True when a retained handle waits for one of these parked ids. */
+	holds(ids: readonly string[]): boolean;
 	/** The continuation: the retained handle when one of `ids` was parked. */
 	reclaim(ids: readonly string[]): PeekableHandle | undefined;
 	/** The agy turn is over (or a fresh one starts): drop turn state. */
@@ -62,6 +65,19 @@ export function registerAgyReplay(pi: ExtensionAPI): AgyReplay {
 	const book = new ReplayBook();
 	const hostNames = new Set<string>();
 	const retention = new TurnRetention();
+
+	/** Built-ins whose active definition is the approval gate's shadow (its
+	 *  schema carries GATE_MARKER). A host card cannot serve them: the shadow
+	 *  refuses replay ids, so they replay as neutral `agy` cards instead. */
+	const gateOwned = (): ReadonlySet<string> => {
+		try {
+			const owned = new Set<string>(GATE_SHADOW_NAMES);
+			for (const name of gateShadowsNotOwned(pi.getAllTools())) owned.delete(name);
+			return owned;
+		} catch {
+			return new Set();
+		}
+	};
 
 	const active = (): ReadonlySet<string> | undefined => {
 		try {
@@ -122,8 +138,14 @@ export function registerAgyReplay(pi: ExtensionAPI): AgyReplay {
 		async execute(toolCallId: string) {
 			const item = store.consume(toolCallId);
 			if (!item) throw new Error("No recorded agy activity result was available. This replay-only tool does not execute work.");
-			if (item.result.isError) throw new Error(item.result.content.map((c) => c.text).join("\n") || "agy tool failed");
-			return { content: item.result.content, details: item.result.details, terminate: item.result.terminate };
+			// A failed card is a result, not a throw: a throw would drop `terminate`
+			// and Pi would call back after the last message of a finished turn.
+			return {
+				content: item.result.content,
+				details: item.result.details,
+				terminate: item.result.terminate,
+				...(item.result.isError ? { isError: true } : {}),
+			};
 		},
 	});
 
@@ -132,7 +154,7 @@ export function registerAgyReplay(pi: ExtensionAPI): AgyReplay {
 	// second edit, a second shell command).
 	pi.on("tool_call", (event) => {
 		if (!isAgyReplayId(event.toolCallId) || event.toolName === AGY_REPLAY_TOOL_NAME) return undefined;
-		if (hostNames.has(event.toolName) && store.has(event.toolCallId)) return undefined;
+		if (hostNames.has(event.toolName) && !gateOwned().has(event.toolName) && store.has(event.toolCallId)) return undefined;
 		return { block: true, reason: `agy replay call ${event.toolName} has no recorded result; the real tool was not run.` };
 	});
 
@@ -172,6 +194,7 @@ export function registerAgyReplay(pi: ExtensionAPI): AgyReplay {
 		book,
 		retain: (ids, peek) => retention.retain(ids, peek),
 		reclaim: (ids) => retention.reclaim(ids),
+		holds: (ids) => retention.holds(ids),
 		release() {
 			retention.clear();
 			book.clear();
@@ -179,9 +202,10 @@ export function registerAgyReplay(pi: ExtensionAPI): AgyReplay {
 		availability(): ReplayAvailability {
 			const now = active();
 			if (!now) return NO_REPLAY;
+			const gate = gateOwned();
 			return {
 				neutral: now.has(AGY_REPLAY_TOOL_NAME),
-				builtins: new Set(BUILTINS.filter((n) => hostNames.has(n) && now.has(n))),
+				builtins: new Set(BUILTINS.filter((n) => hostNames.has(n) && now.has(n) && !gate.has(n))),
 			};
 		},
 	};

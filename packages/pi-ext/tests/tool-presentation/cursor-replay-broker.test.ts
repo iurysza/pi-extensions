@@ -181,7 +181,7 @@ describe("Cursor replay execution", () => {
     assert.equal(executions, 0);
   });
 
-  it("delegates ordinary Pi calls and rethrows recorded Cursor errors", async () => {
+  it("delegates ordinary Pi calls and returns recorded Cursor errors as error results that keep terminate", async () => {
     const events = fakeEvents();
     const broker = createCursorReplayBroker(events);
     const producer = registerProducer(events, new Map([
@@ -199,10 +199,14 @@ describe("Cursor replay execution", () => {
 
     await wrapped.execute("ordinary-bash", {}, undefined, undefined, undefined);
     assert.equal(executions, 1);
-    assert.throws(
-      () => wrapped.execute("cursor-replay-bash-error", {}, undefined, undefined, undefined),
-      /recorded command failed/,
-    );
+    const failed = (await wrapped.execute("cursor-replay-bash-error", {}, undefined, undefined, undefined)) as {
+      isError?: boolean;
+      terminate?: boolean;
+      content: Array<{ text: string }>;
+    };
+    assert.equal(failed.isError, true);
+    assert.equal(failed.terminate, true, "a failed card keeps terminate");
+    assert.match(failed.content[0]!.text, /recorded command failed/);
     assert.equal(executions, 1);
   });
 });

@@ -44,6 +44,10 @@ The built-in cards (`read`, `bash`, `edit`, `write`) use the `pi-ext` tidy host,
 - Hold bound: Pi runs a message's tool calls only when the message ends. When some cards are finished and another stays open for `REPLAY_HOLD_MS` (3 s), the message ends. The open card gets a "still running in the background" result and stays open in the per-turn `ReplayBook`. Its real result arrives as a follow-up card in whichever message is open when the end frame comes.
 - A bridge call that parks while a card is still running does the same: the card shows "still running" (no terminate hint) and the real result becomes a follow-up card. An end frame under an unknown id is adopted only when exactly one card is open in the whole turn.
 - A turn that ends with a card unfinished gives it a placeholder. Every card of the last message gets `terminate`, so Pi does not call back. A redelivery turn (`lateHandle`) is flushed the same way.
+- Abort and `agent_end`: parked replay ids and the retained handle are dropped when a turn ends aborted and on `agent_end`, since no continuation can arrive. A replay result only counts when it comes after the last assistant message in the transcript, so an old turn's results never hijack a new prompt.
+- Compaction after a replay park: a retained handle is drained even when the conversation was rotated (no agy dispatch), so the reply agy streamed after the park is not lost. If the turn is still running after the 60 s compaction wait, compaction closes agy as before.
+- Approval gate: built-ins the gate owns (its schema carries `GATE_MARKER`) replay as neutral `agy` cards and are never let through `tool_call`.
+- A failed card is an error result (`isError: true`) that keeps `terminate`, not a throw. The hold bound waits for a quiet 1.5 s of text before ending a message, and a message's first text block loses leading blank lines.
 - A duplicate `tool_call` frame opens one card.
 - Known limit: if agy finishes its whole turn before Pi has rendered the cards and the hold has expired with nothing retained (a fresh pass dropped it), the continuation finds no live turn.
 
