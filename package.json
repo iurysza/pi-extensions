@@ -8,7 +8,7 @@
     "packages/*"
   ],
   "devDependencies": {
-    "@earendil-works/pi-ai": "1.6.1",
+    "@earendil-works/pi-ai": "1.8.0",
     "esbuild": "0.28.2",
     "tsx": "4.23.15"
   },
