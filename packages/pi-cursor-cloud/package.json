@@ -16,7 +16,7 @@
   "bugs": { "url": "https://github.com/iurysza/pi-extensions/issues" },
   "homepage": "https://github.com/iurysza/pi-extensions/tree/main/packages/pi-cursor-cloud#readme",
   "engines": { "node": ">=22.19.0" },
-  "dependencies": { "@cursor/sdk": "1.5.2" },
+  "dependencies": { "@cursor/sdk": "1.5.4" },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",
     "@earendil-works/pi-tui": "*",
