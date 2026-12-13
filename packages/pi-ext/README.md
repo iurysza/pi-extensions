@@ -120,8 +120,8 @@ subagents, MCP and others). Unknown tools and a disabled Tidy fall through to
 their own renderers. Other packages carry no card code. See
 [the spec](../../ai-artifacts/specs/tool-cards.md).
 
-`/chill` toggles chill mode for the current session. Set `"chill": true` in
-`~/.pi/agent/pi-tidy-tools.json` to start with it on (default `false`). Finished
+`/chill` toggles chill mode for the current session. New sessions start with it
+on. Set `"chill": false` in `~/.pi/agent/pi-tidy-tools.json` to start with it off. Finished
 calls fold into one `Worked · <count> tools · <duration>` line, and only the
 running call keeps its card. `Ctrl+O` shows everything.
 

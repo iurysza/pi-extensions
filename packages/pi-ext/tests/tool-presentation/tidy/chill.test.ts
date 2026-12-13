@@ -167,14 +167,15 @@ test("/chill toggles existing cards, requests redraw and neither saves nor reloa
   } finally { await h.emit("session_shutdown"); }
 });
 
-test("chill config defaults false and only the literal boolean true enables it", async () => {
+test("chill config defaults true and only the literal boolean false disables it", async () => {
   const root = await mkdtemp(join(tmpdir(), "tidy-chill-"));
   const path = join(root, "config.json");
   try {
-    assert.equal(loadTidyChill(path), false);
-    for (const value of ["{", "null", "[]", '{}', '{"chill":false}', '{"chill":"true"}']) {
-      await writeFile(path, value); assert.equal(loadTidyChill(path), false);
+    assert.equal(loadTidyChill(path), true);
+    for (const value of ["{", "null", "[]", '{}', '{"chill":"true"}']) {
+      await writeFile(path, value); assert.equal(loadTidyChill(path), true);
     }
+    await writeFile(path, '{"chill":false}'); assert.equal(loadTidyChill(path), false);
     await writeFile(path, '{"chill":true,"icons":false}'); assert.equal(loadTidyChill(path), true);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
