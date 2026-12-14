@@ -13,7 +13,7 @@
 import { execFile } from "node:child_process";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Markdown } from "@earendil-works/pi-tui";
-import { BOLD, buildLabelMap, type LabelMap, mapKey, rewriteText } from "./core.ts";
+import { alreadyNamed, BOLD, buildLabelMap, type LabelMap, mapKey, renderAgent, rewriteText, soleAddress } from "./core.ts";
 
 const PATCHED = Symbol.for("pi-ext.agent-links");
 const WIDGET_KEY = "agent-links";
@@ -43,10 +43,31 @@ const rewritten = new WeakSet<InlineToken[]>();
 // Children of links. pi-tui renders a link's label through renderInlineTokens too; leave it as written.
 const linkChildren = new WeakSet<InlineToken[]>();
 
+// Source text of sibling tokens, for the "already named" check across token boundaries.
+const sourceOf = (t: InlineToken) => (typeof t.raw === "string" ? t.raw : typeof t.text === "string" ? t.text : "");
+
 /**
- * Returns tokens with live addresses in plain `text` tokens rewritten, or the same array when
- * nothing changes. Never mutates the input: Markdown caches the lexer's tokens.
- * Code spans, links, HTML and code blocks are not plain text tokens and are left alone.
+ * A code span holding exactly one live address (`t28c`) becomes a plain text token showing
+ * `Name·t28c`, unless the text around it already names the agent ("Agent Infra Lead (`t28c`)").
+ * Commands and paths in code (`hc send t28c hi`, `foo/t28c`) are not sole addresses and stay code.
+ */
+function rewriteCodespan(tokens: InlineToken[], i: number, map: LabelMap, restore: string): InlineToken | undefined {
+	const token = tokens[i]!;
+	if (typeof token.text !== "string") return undefined;
+	const address = soleAddress(token.text);
+	const label = address && map.get(address);
+	if (!address || !label) return undefined;
+	const before = tokens.slice(0, i).map(sourceOf).join("");
+	const after = tokens.slice(i + 1).map(sourceOf).join("");
+	if (alreadyNamed(before, after, label)) return undefined;
+	return { type: "text", raw: token.raw, text: renderAgent(label, address, restore) };
+}
+
+/**
+ * Returns tokens with live addresses rewritten, or the same array when nothing changes. Plain
+ * `text` tokens are rewritten in place; a code span that is exactly one live address becomes a
+ * text token. Never mutates the input: Markdown caches the lexer's tokens.
+ * Other code spans, links, HTML and code blocks are left alone.
  */
 export function rewriteTokens(tokens: InlineToken[], map: LabelMap, restore: string, bold = false): InlineToken[] {
 	if (map.size === 0 || rewritten.has(tokens) || linkChildren.has(tokens)) return tokens;
@@ -62,6 +83,8 @@ export function rewriteTokens(tokens: InlineToken[], map: LabelMap, restore: str
 		} else if (token.type === "text" && typeof token.text === "string") {
 			const text = rewriteText(token.text, map, bold ? restore + BOLD : restore);
 			if (text !== token.text) next = { ...token, text };
+		} else if (token.type === "codespan") {
+			next = rewriteCodespan(tokens, i, map, bold ? restore + BOLD : restore) ?? token;
 		} else if ((token.type === "strong" || token.type === "em" || token.type === "del") && token.tokens?.length) {
 			const children = rewriteTokens(token.tokens, map, restore, bold || token.type === "strong");
 			if (children !== token.tokens) next = { ...token, tokens: children };

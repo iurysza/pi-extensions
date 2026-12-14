@@ -87,6 +87,14 @@ export function mapKey(map: LabelMap): string {
 // or URL on the left (so `herdr-t3`, `/t3`, `x.t3` stay), and not followed by more word or path.
 const ADDRESS = /(?<![\p{L}\p{N}_\-/.@#$%~:])((?:[a-z][\w-]*\/)?t\d+[a-z0-9]*)(?![\p{L}\p{N}_\-/@])/gu;
 
+const EXACT_ADDRESS = /^(?:[a-z][\w-]*\/)?t\d+[a-z0-9]*$/u;
+
+/** The address when `text` (trimmed) is exactly one Herdr address, as in a code span `t28c`. */
+export function soleAddress(text: string): string | undefined {
+	const trimmed = text.trim();
+	return EXACT_ADDRESS.test(trimmed) ? trimmed : undefined;
+}
+
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** True when the text right around the address already names it: "Name (t22n)", "t22n (Name)", "Name·t22n". */

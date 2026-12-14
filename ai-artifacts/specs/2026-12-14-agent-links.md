@@ -8,10 +8,11 @@
 - The stored message stays `t22n`. So do `/export`, compaction, Inbox replies and what other agents read.
 - The address stays plain terminal text, with no OSC 8 link. Herdr's built-in Cmd+click sees a live address and opens its peek, and the peek has a "Go to" button.
 - Only addresses in the live `hc ls --json` list change. Dead or unknown addresses stay as written.
+- A code span that is exactly one live address, such as `` `t28c` ``, is shown as plain `Name·t28c` instead of code. Models wrap addresses in backticks most of the time.
 - These are skipped:
-  - code spans, code blocks and existing link labels
+  - any other code span (`` `hc send t28c hi` ``, `` `foo/t28c` ``), code blocks and existing link labels
   - addresses glued to a word, path or flag, such as `herdr-t3`, `/t3` or `x.t3`
-  - addresses that already have their name next to them: `Name (t22n)`, `Name [t22n]`, `Name·t22n`, `Name: t22n` or `t22n (Name)`
+  - addresses that already have their name next to them: `Name (t22n)`, `Name [t22n]`, `Name·t22n`, `Name: t22n` or `t22n (Name)`. For code spans the check spans the neighbouring tokens, so `` Name (`t22n`) `` stays as written. Only the exact name counts: `` proj Lead `t29j` `` still gains the name
 
 ## Names
 

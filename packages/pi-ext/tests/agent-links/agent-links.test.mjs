@@ -8,6 +8,7 @@ import {
 	cleanLabel,
 	renderAgent,
 	rewriteText,
+	soleAddress,
 	splitAddresses,
 } from "../../extensions/agent-links/core.ts";
 import agentLinks, {
@@ -121,8 +122,10 @@ describe("markdown rendering", () => {
 		assert.match(raw, /\x1b\[22m\x1b\[1m now/);
 	});
 
-	it("skips code spans, code blocks and links", () => {
-		assert.equal(render("`t22n`"), "t22n");
+	it("skips code blocks, links and code spans that are more than one address", () => {
+		for (const t of ["`hc send t22n hi`", "`proj close agent-infra t22n`", "`src/t22n`", "`herdr-t3`", "`t22n-x`", "`t99`", "`t1zw`"]) {
+			assert.doesNotMatch(render(t), /Lead|·/, t);
+		}
 		assert.match(render("```\nt22n\n```"), /^```\nt22n\n```$|t22n/);
 		assert.doesNotMatch(render("```\nt22n\n```"), /Lead/);
 		assert.doesNotMatch(render("[t22n](https://x.test)"), /Lead/);
@@ -161,14 +164,93 @@ describe("markdown rendering", () => {
 	});
 });
 
+describe("code spans", () => {
+	// Mirrors live `hc ls --json`: Leads carry no name label, so the tab names them.
+	const LIVE = buildLabelMap({
+		terminals: [
+			{ address: "t28c", agent: "pi", state: "live", where: "Agent Infra / 👑 Agent Infra Lead" },
+			{ address: "t29j", agent: "pi", state: "live", where: "Project Layer / 👑 Project Layer Lead" },
+			{ address: "t2g5", agent: "pi", name: "fix-agent-links-codespan", parent: "t28c", state: "live", where: "Agent Infra / 👑 Agent Infra Lead" },
+			{ address: "t2bx", agent: "zsh", state: "live", where: "Agent Infra / 2" },
+		],
+	});
+	const render = (text) => {
+		setLabels(LIVE);
+		try {
+			return new Markdown(text, 0, 0, theme).render(200).map(strip).join("\n");
+		} finally {
+			setLabels(LABELS);
+		}
+	};
+	installMarkdownPatch();
+
+	it("names live terminals the way hc ls does", () => {
+		assert.equal(LIVE.get("t28c"), "Agent Infra Lead");
+		assert.equal(LIVE.get("t29j"), "Project Layer Lead");
+		assert.equal(LIVE.get("t2g5"), "fix-agent-links-codespan");
+		assert.equal(LIVE.has("t2bx"), false);
+	});
+
+	it("finds a sole address", () => {
+		assert.equal(soleAddress("t28c"), "t28c");
+		assert.equal(soleAddress(" t28c "), "t28c");
+		assert.equal(soleAddress("jetson/t7"), "jetson/t7");
+		for (const t of ["hc send t28c hi", "t28c t29j", "foo/t28c/x", "herdr-t3", "t28c's", "T28C", ""]) assert.equal(soleAddress(t), undefined, t);
+	});
+
+	it("rewrites a code span that is exactly one live address", () => {
+		assert.equal(render("Standing by for `t28c`'s confirmation"), "Standing by for Agent Infra Lead·t28c's confirmation");
+		assert.equal(render("Pinged `t29j` about it"), "Pinged Project Layer Lead·t29j about it");
+		assert.equal(render("`t28c`"), "Agent Infra Lead·t28c");
+		assert.equal(render("worker `t2g5` done"), "worker fix-agent-links-codespan·t2g5 done");
+		assert.equal(render("ask `t28c` and `t29j`"), "ask Agent Infra Lead·t28c and Project Layer Lead·t29j");
+		assert.equal(render("agent-infra (`t28c`)"), "agent-infra (Agent Infra Lead·t28c)");
+	});
+
+	it("emits clean ANSI: plain text, dimmed suffix, no code colour or escapes", () => {
+		setLabels(LIVE);
+		try {
+			const raw = new Markdown("for `t28c`'s ok", 0, 0, theme).render(200)[0];
+			assert.equal(raw.trimEnd(), "for Agent Infra Lead\x1b[2m·t28c\x1b[22m's ok");
+			assert.doesNotMatch(raw, /\x1b\[33m|&#|&amp;|\\/);
+			const bold = new Markdown("**ask `t28c` now**", 0, 0, theme).render(200)[0];
+			assert.match(bold, /Agent Infra Lead\x1b\[2m·t28c\x1b\[22m\x1b\[1m now/);
+		} finally {
+			setLabels(LABELS);
+		}
+	});
+
+	it("does not double-name across tokens", () => {
+		for (const t of ["Agent Infra Lead (`t28c`)", "Agent Infra Lead `t28c`", "Agent Infra Lead: `t28c`", "`t28c` (Agent Infra Lead)", "Project Layer Lead `t29j`"]) {
+			assert.equal(render(t), t.replaceAll("`", ""), t);
+		}
+		// Only the exact name dedups: an informal "proj Lead" is not the label, so the name is added.
+		assert.equal(render("proj Lead `t29j`"), "proj Lead Project Layer Lead·t29j");
+	});
+
+	it("leaves commands, paths, dead and unknown addresses as code", () => {
+		const raw = (t) => {
+			setLabels(LIVE);
+			try { return new Markdown(t, 0, 0, theme).render(200)[0]; } finally { setLabels(LABELS); }
+		};
+		for (const t of ["`hc send t28c hi`", "`proj close agent-infra t2fy`", "`foo/t28c`", "`herdr-t3`", "`t2bx`", "`t9zz`", "`t28c t29j`"]) {
+			const code = t.slice(1, -1);
+			assert.equal(raw(t).trimEnd(), `\x1b[33m${code}\x1b[39m`, t);
+		}
+	});
+});
+
 describe("rewriteTokens", () => {
 	it("returns the same array when nothing changes and never mutates", () => {
-		const tokens = [{ type: "text", text: "t22n" }, { type: "codespan", text: "t22n" }];
+		const tokens = [{ type: "text", text: "t22n" }, { type: "codespan", raw: "`t22n`", text: "t22n" }, { type: "codespan", raw: "`hc send t22n`", text: "hc send t22n" }];
 		assert.equal(rewriteTokens(tokens, new Map(), ""), tokens);
 		const out = rewriteTokens(tokens, LABELS, "");
 		assert.notEqual(out, tokens);
 		assert.equal(tokens[0].text, "t22n");
-		assert.equal(out[1], tokens[1]);
+		assert.equal(tokens[1].type, "codespan");
+		assert.equal(out[1].type, "text");
+		assert.equal(strip(out[1].text), "Project Layer Lead·t22n");
+		assert.equal(out[2], tokens[2]);
 		assert.equal(rewriteTokens(out, LABELS, ""), out);
 	});
 });
