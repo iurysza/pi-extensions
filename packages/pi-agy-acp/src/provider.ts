@@ -274,6 +274,13 @@ export const ACP_TOOL_NOTE =
 export const NATIVE_TOOLS_NOTE =
 	"[Pi runtime: this session runs inside Pi. Use your own native tools (read_file, edit_file, write_file, run_command) for workspace files, searches, and shell work (rendered as Pi cards). Never call native ask_question (it never reaches Pi's UI); use Pi's ask_user/ask_user_question via bridge_tool_info + bridge_call_tool. For Pi-only extension tools and delegation (e.g. Agent, SubagentWorkflow, web_search, mpl_render), inspect with bridge_tool_info and call via bridge_call_tool instead of native invoke_subagent/manage_subagents. If a bridge call answers STILL RUNNING, poll bridge_poll_result until it settles (stop if told to end your turn). Do not leave native background commands or schedule timers running past the end of your turn.]";
 
+/** Appended when bridgeTools "all" also declares pi's codemode tool directly
+ *  (codemode active in pi). Native tools stay the fast path for plain work;
+ *  every bridged MCP call pays agy's blocking safety-monitor pass, so one
+ *  script that batches N Pi tools pays it once instead of N times. */
+export const CODEMODE_DIRECT_NOTE =
+	"[Codemode: Pi's codemode tool is in your tool list. Keep native read_file/edit_file/run_command for plain single-file or shell work. For several Pi extension calls (search_sessions, web_search, plannotator, Agent, ...) or a multi-step pipeline over their results, write one codemode script that calls tools.<name>(...) and batches independent calls with Promise.all: each MCP call passes a safety check, so one script pays it once instead of once per tool. Tools with structured output (e.g. search_sessions) return plain objects in scripts.]";
+
 /** True when the Pi system prompt already embeds a vendor-model-context block
  *  tailored to `agy acp` (e.g. agents2's `agy.md`), so appending our fallback
  *  `NATIVE_TOOLS_NOTE` would repeat the same runtime guidance. */
@@ -283,11 +290,21 @@ function hasAgyVendorContext(systemPrompt: string): boolean {
 	);
 }
 
+/** Which tool notes ride the system prompt block. `codemodeOnly`: bridgeTools
+ *  "codemode" (only codemode is direct). `codemodeDirect`: bridgeTools "all"
+ *  with pi's codemode active, declared directly next to agy's native tools. */
+export interface ToolNoteOptions {
+	codemodeOnly?: boolean;
+	codemodeDirect?: boolean;
+	acpToolsDirect?: boolean;
+	nativeTools?: boolean;
+}
+
 export function buildFullPrompt(
 	systemPrompt: string | undefined,
 	digest: string,
 	prompt: string,
-	options?: { codemodeOnly?: boolean; acpToolsDirect?: boolean; nativeTools?: boolean },
+	options?: ToolNoteOptions,
 ): string {
 	const parts: string[] = [];
 	if (systemPrompt) {
@@ -305,16 +322,18 @@ export function buildFullPrompt(
 
 /** Shared note composition for the system prompt block and the stream-json
  *  staged agent file (which concatenates the notes without buildFullPrompt). */
-function toolNotes(
-	options?: { codemodeOnly?: boolean; acpToolsDirect?: boolean; nativeTools?: boolean },
-	systemPrompt?: string,
-): string {
+function toolNotes(options?: ToolNoteOptions, systemPrompt?: string): string {
+	// codemodeOnly wins: that catalog has no direct codemode-next-to-native split.
+	const cmDirect = options?.codemodeDirect === true && !options?.codemodeOnly;
 	if (options?.nativeTools && !options?.acpToolsDirect && !options?.codemodeOnly) {
-		return systemPrompt && hasAgyVendorContext(systemPrompt) ? "" : NATIVE_TOOLS_NOTE;
+		// A vendor block covers the native-tools guidance, not codemode.
+		const native = systemPrompt && hasAgyVendorContext(systemPrompt) ? "" : NATIVE_TOOLS_NOTE;
+		return [native, cmDirect ? CODEMODE_DIRECT_NOTE : ""].filter(Boolean).join("\n\n");
 	}
 	const parts = [TOOL_PRIORITY_NOTE];
 	if (options?.acpToolsDirect) parts.push(ACP_TOOL_NOTE);
 	if (options?.codemodeOnly) parts.push(CODEMODE_NOTE);
+	if (cmDirect) parts.push(CODEMODE_DIRECT_NOTE);
 	return parts.join("\n\n");
 }
 
@@ -1987,15 +2006,23 @@ const key = sessionKey(options, cwd);
 	// would otherwise point at scripts the engine cannot call. No probe
 	// dep (tests) reads as "the configured mode is authoritative".
 	let codemodeNote = false;
-	if (config.bridgeTools === "codemode") {
+	// bridgeTools "all" declares codemode directly when it is active in pi.
+	let codemodeDirect = false;
+	if (config.bridgeTools === "codemode" || config.bridgeTools === "all") {
 		// A stale pi handle throws on getActiveTools after /reload or a
 		// session replacement; fall back to the configured value rather
 		// than killing the turn from the prompt-builder path.
+		// "all" probes strictly (no probe or a throw reads as inactive): there
+		// the note is an optional extra, and codemode is inactive by default.
+		const strict = config.bridgeTools === "all";
+		let active: boolean;
 		try {
-			codemodeNote = deps.hasActiveTool?.("codemode") ?? true;
+			active = deps.hasActiveTool?.("codemode") ?? !strict;
 		} catch {
-			codemodeNote = true;
+			active = !strict;
 		}
+		if (strict) codemodeDirect = active;
+		else codemodeNote = active;
 	}
 	// The ACP note ships only when the engine's catalog actually declares
 	// pi's builtins: bridgeTools "all" on ACP AND bash in pi's active set
@@ -2191,7 +2218,7 @@ const syncTurnRequested = config.handoff === "sync";
 				// coordinator calls throw on invariants: both must fail the turn
 				// visibly, not surface as an unhandled rejection.
 				const input = turn.inputFor({
-					prompt: buildFullPrompt(sys, "", userPrompt ?? "", { codemodeOnly: codemodeNote, acpToolsDirect, nativeTools }),
+					prompt: buildFullPrompt(sys, "", userPrompt ?? "", { codemodeOnly: codemodeNote, codemodeDirect, acpToolsDirect, nativeTools }),
 					images: syncImages,
 				});
 				turn.bound(key);
@@ -2220,7 +2247,7 @@ const syncTurnRequested = config.handoff === "sync";
 						// history to a fresh conversation; the gate re-opens there.
 						const fresh = turn.loadFailed({
 							prompt:
-								buildFullPrompt(config.systemPrompt ? resolveSysPrompt() : undefined, "", userPrompt ?? "", { codemodeOnly: codemodeNote, acpToolsDirect, nativeTools }),
+								buildFullPrompt(config.systemPrompt ? resolveSysPrompt() : undefined, "", userPrompt ?? "", { codemodeOnly: codemodeNote, codemodeDirect, acpToolsDirect, nativeTools }),
 							images: syncImages,
 						});
 						// Re-arm the settle: loadFailed invalidated and re-planned
@@ -2340,7 +2367,7 @@ const digestDropped = false;
 						// Both features off: the variant would equal the plain prompt.
 						if (!fbSys && !freshDigest?.text) return undefined;
 						return {
-							prompt: buildFullPrompt(fbSys, "", deliveredPrompt, { codemodeOnly: codemodeNote, acpToolsDirect, nativeTools }),
+							prompt: buildFullPrompt(fbSys, "", deliveredPrompt, { codemodeOnly: codemodeNote, codemodeDirect, acpToolsDirect, nativeTools }),
 							contextBlock: freshDigest?.text
 								? {
 										uri: `urn:pi-bridge:context-digest/fresh/${messageCount}`,
@@ -2357,7 +2384,7 @@ const digestDropped = false;
 		const fullPrompt =
 			(late.length > 0 && !freshLate
 				? buildLateResultPrompt(late, deliveredPrompt || undefined)
-				: buildFullPrompt(sysPrompt, embeddedDigest ? "" : digestFinal, deliveredPrompt, { codemodeOnly: codemodeNote, acpToolsDirect, nativeTools }) +
+				: buildFullPrompt(sysPrompt, embeddedDigest ? "" : digestFinal, deliveredPrompt, { codemodeOnly: codemodeNote, codemodeDirect, acpToolsDirect, nativeTools }) +
 					(freshLate ? `\n\n${buildLateResultPrompt(late)}` : ""));
 		if (!syncTurn) {
 			try {

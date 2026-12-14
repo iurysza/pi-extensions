@@ -18,6 +18,8 @@ const MAX_INFO_TOOLS_PER_CALL = 20;
 
 /** Pi's seven built-in default tools; only these stay always-loaded when active. */
 const PI_DEFAULT_TOOLS = new Set(["read", "bash", "edit", "write", "grep", "find", "ls"]);
+/** Pi's builtin codemode tool: runs scripts pi-side with pi's tools injected. */
+export const CODEMODE_TOOL_NAME = "codemode";
 /** Pi 1.x builtin extensions whose tools run pi-side (agy has no native
  *  twin), so they bridge through the proxied info/call pair. */
 const PI_BUILTIN_MCP_PATHS = new Set(["builtin:mcp", "builtin:tool-search"]);
@@ -79,7 +81,7 @@ export function bridgedPiTools(
 			// bridges (scripts reach the rest pi-side); the info/call pair covers
 			// tools the engine should not call directly. Builtin MCP/discovery
 			// tools run pi-side, so they ride the pair here too (#34).
-			? tool.name === "codemode" || (!isCoreBuiltin(tool) && !PI_DEFAULT_TOOLS.has(tool.name))
+			? tool.name === CODEMODE_TOOL_NAME || (!isCoreBuiltin(tool) && !PI_DEFAULT_TOOLS.has(tool.name))
 			: mode === "mcp"
 				? /pi-mcp-adapter/.test(tool.sourceInfo?.source ?? "") || isBuiltinMcp(tool)
 				// Default "all" mode bridges Pi's extension and MCP/discovery tools
@@ -88,18 +90,24 @@ export function bridgedPiTools(
 				// builtins triggers agy's blocking sir_flash_lite LLM safety monitor
 				// on every single read/ls/grep/bash call (+0.7-1.4s serial overhead).
 				// Opt back in via bridgeBuiltins / AGY_BRIDGE_BUILTINS=1.
-				: includeBuiltins
-					? !isCoreBuiltin(tool) || PI_DEFAULT_TOOLS.has(tool.name)
-					: !isCoreBuiltin(tool) && !PI_DEFAULT_TOOLS.has(tool.name)),
+				// Pi's codemode builtin rides along when active: it has no agy twin,
+				// and one script batching N Pi tools costs one safety-monitor pass.
+				: tool.name === CODEMODE_TOOL_NAME ||
+					(includeBuiltins
+						? !isCoreBuiltin(tool) || PI_DEFAULT_TOOLS.has(tool.name)
+						: !isCoreBuiltin(tool) && !PI_DEFAULT_TOOLS.has(tool.name))),
 	);
 }
 
-/** Split authorized bridge tools into always-loaded Pi defaults and proxied extension tools. */
+/** Split authorized bridge tools into always-loaded tools (Pi defaults and
+ *  codemode) and proxied extension tools. Codemode is direct so agy calls it
+ *  in one hop: proxying it through bridge_call_tool would hide its script
+ *  grammar behind bridge_tool_info and add a round trip per script. */
 export function partitionBridgeTools<T extends BridgeToolInfo>(tools: readonly T[]): { direct: T[]; proxied: T[] } {
 	const direct: T[] = [];
 	const proxied: T[] = [];
 	for (const tool of tools) {
-		if (PI_DEFAULT_TOOLS.has(tool.name)) direct.push(tool);
+		if (PI_DEFAULT_TOOLS.has(tool.name) || tool.name === CODEMODE_TOOL_NAME) direct.push(tool);
 		else proxied.push(tool);
 	}
 	return { direct, proxied };
@@ -112,8 +120,8 @@ export function partitionBridgeTools<T extends BridgeToolInfo>(tools: readonly T
 export function codemodeCatalog<T extends BridgeToolInfo>(
 	authorized: readonly T[],
 ): { direct: Array<{ name: string; description: string; inputSchema: object }>; proxied: T[] } {
-	const cm = authorized.find((t) => t.name === "codemode");
-	const proxied = authorized.filter((t) => t.name !== "codemode");
+	const cm = authorized.find((t) => t.name === CODEMODE_TOOL_NAME);
+	const proxied = authorized.filter((t) => t.name !== CODEMODE_TOOL_NAME);
 	const direct = cm
 		? [{ name: cm.name, description: cm.description ?? cm.name, inputSchema: serializeToolSchema(cm.parameters) }]
 		: [];

@@ -12,6 +12,7 @@ import { test } from "vitest";
 import { normalizeContext, type Api, type Model, type SimpleStreamOptions, type TranscriptContext } from "@earendil-works/pi-ai";
 import {
 	ACP_TOOL_NOTE,
+	CODEMODE_DIRECT_NOTE,
 	CODEMODE_NOTE,
 	NATIVE_TOOLS_NOTE,
 	SYSTEM_PROMPT_END,
@@ -362,4 +363,127 @@ test("nativeTools note is appended as fallback, and skipped when agy vendor cont
 	const deduped = buildFullPrompt(withVendor, "", "hello", { nativeTools: true });
 	assert.equal(deduped.includes(NATIVE_TOOLS_NOTE), false);
 	assert.ok(deduped.includes("running via `agy acp` inside Pi"));
+});
+
+test("codemodeDirect note rides buildFullPrompt in nativeTools and non-native modes, yields to codemodeOnly", () => {
+	// Native fast path + direct codemode: both notes appear inside the block.
+	const nativeDirect = buildFullPrompt(SYS, "", "hello", { nativeTools: true, codemodeDirect: true });
+	assert.ok(nativeDirect.includes(NATIVE_TOOLS_NOTE));
+	assert.ok(nativeDirect.includes(CODEMODE_DIRECT_NOTE));
+	assert.equal(nativeDirect.includes(CODEMODE_NOTE), false);
+	assert.ok(nativeDirect.indexOf(CODEMODE_DIRECT_NOTE) > nativeDirect.indexOf(NATIVE_TOOLS_NOTE));
+	assert.ok(nativeDirect.indexOf(CODEMODE_DIRECT_NOTE) < nativeDirect.indexOf(SYSTEM_PROMPT_END));
+
+	// Vendor context suppresses NATIVE_TOOLS_NOTE, but CODEMODE_DIRECT_NOTE still rides.
+	const withVendor = [
+		SYS,
+		"<!-- vendor-model-context:start -->",
+		"- You are running via `agy acp` inside Pi.",
+		"<!-- vendor-model-context:end -->",
+	].join("\n");
+	const vendorDirect = buildFullPrompt(withVendor, "", "hello", { nativeTools: true, codemodeDirect: true });
+	assert.equal(vendorDirect.includes(NATIVE_TOOLS_NOTE), false);
+	assert.ok(vendorDirect.includes(CODEMODE_DIRECT_NOTE));
+
+	// bridgeBuiltins / ACP direct path + direct codemode: rides after ACP_TOOL_NOTE.
+	const acpDirect = buildFullPrompt(SYS, "", "hello", { acpToolsDirect: true, codemodeDirect: true });
+	assert.ok(acpDirect.includes(TOOL_PRIORITY_NOTE));
+	assert.ok(acpDirect.includes(ACP_TOOL_NOTE));
+	assert.ok(acpDirect.includes(CODEMODE_DIRECT_NOTE));
+
+	// codemodeOnly wins over codemodeDirect (bridgeTools="codemode" keeps its own note only).
+	const cmOnly = buildFullPrompt(SYS, "", "hello", { codemodeOnly: true, codemodeDirect: true, nativeTools: true });
+	assert.ok(cmOnly.includes(CODEMODE_NOTE));
+	assert.equal(cmOnly.includes(CODEMODE_DIRECT_NOTE), false);
+	assert.equal(cmOnly.includes(NATIVE_TOOLS_NOTE), false);
+
+	// No system prompt -> no note.
+	assert.equal(buildFullPrompt(undefined, "", "hello", { nativeTools: true, codemodeDirect: true }).includes(CODEMODE_DIRECT_NOTE), false);
+});
+
+test("codemodeDirect note mentions native tools, Promise.all batching, and safety-check savings", () => {
+	assert.match(CODEMODE_DIRECT_NOTE, /read_file\/edit_file\/run_command/);
+	assert.match(CODEMODE_DIRECT_NOTE, /Promise\.all/);
+	assert.match(CODEMODE_DIRECT_NOTE, /safety check/i);
+	assert.match(CODEMODE_DIRECT_NOTE, /search_sessions/);
+});
+
+test("factory gating: bridgeTools=all emits CODEMODE_DIRECT_NOTE iff codemode is active; bridgeTools=codemode keeps CODEMODE_NOTE", async () => {
+	const mkHarness = (hasActiveTool?: (name: string) => boolean): Harness => {
+		const seen: { opts?: DriverTurnRequest } = {};
+		const driver: TurnDriver = {
+			run: async (opts: DriverTurnRequest) => {
+				seen.opts = opts;
+				return {
+					id: "fake-turn",
+					outcome: Promise.resolve({
+						status: "OK",
+						response: "ok",
+						finished: true,
+						aborted: false,
+						conversationId: "conv-cm-note",
+					}),
+					next: async () => null,
+					pushExternal: () => {},
+				};
+			},
+		} as unknown as TurnDriver;
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-cm-note-"));
+		const streamSimple = createStreamSimple({
+			entries: [{ id: "gemini-flash", full: "gemini-3.6-flash" }],
+			store: new SessionStore(path.join(dir, "sessions.json")),
+			driver,
+			roundTrips: new ToolRoundTrips(driver),
+			hasActiveTool,
+		});
+		return { seen, streamSimple, dir };
+	};
+
+	await withEnv({ AGY_SYSTEM_PROMPT: "on", AGY_BRIDGE_TOOLS: "all", AGY_BRIDGE_BUILTINS: undefined }, async () => {
+		const active = mkHarness((name) => name === "codemode");
+		const inactive = mkHarness(() => false);
+		const noProbe = mkHarness(undefined);
+		const stale = mkHarness(() => {
+			throw new Error("stale pi handle");
+		});
+		try {
+			await runTurn(active, "hello", SYS);
+			await runTurn(inactive, "hello", SYS);
+			await runTurn(noProbe, "hello", SYS);
+			await runTurn(stale, "hello", SYS);
+
+			const activePrompt = String(active.seen.opts?.prompt);
+			assert.ok(activePrompt.includes(NATIVE_TOOLS_NOTE), "all mode keeps NATIVE_TOOLS_NOTE");
+			assert.ok(activePrompt.includes(CODEMODE_DIRECT_NOTE), "all mode + active codemode appends CODEMODE_DIRECT_NOTE");
+			assert.equal(activePrompt.includes(CODEMODE_NOTE), false, "all mode never emits codemodeOnly note");
+
+			assert.equal(String(inactive.seen.opts?.prompt).includes(CODEMODE_DIRECT_NOTE), false, "inactive codemode: no CODEMODE_DIRECT_NOTE");
+			assert.equal(String(noProbe.seen.opts?.prompt).includes(CODEMODE_DIRECT_NOTE), false, "no probe in all mode: conservative off");
+			assert.equal(String(stale.seen.opts?.prompt).includes(CODEMODE_DIRECT_NOTE), false, "throwing probe in all mode: conservative off, turn succeeds");
+		} finally {
+			fs.rmSync(active.dir, { recursive: true, force: true });
+			fs.rmSync(inactive.dir, { recursive: true, force: true });
+			fs.rmSync(noProbe.dir, { recursive: true, force: true });
+			fs.rmSync(stale.dir, { recursive: true, force: true });
+		}
+	});
+
+	await withEnv({ AGY_SYSTEM_PROMPT: "on", AGY_BRIDGE_TOOLS: "codemode", AGY_BRIDGE_BUILTINS: undefined }, async () => {
+		const active = mkHarness((name) => name === "codemode");
+		const inactive = mkHarness(() => false);
+		try {
+			await runTurn(active, "hello", SYS);
+			await runTurn(inactive, "hello", SYS);
+
+			const activePrompt = String(active.seen.opts?.prompt);
+			assert.ok(activePrompt.includes(CODEMODE_NOTE), "codemode mode keeps CODEMODE_NOTE");
+			assert.equal(activePrompt.includes(CODEMODE_DIRECT_NOTE), false, "codemode mode does not emit CODEMODE_DIRECT_NOTE");
+			assert.equal(activePrompt.includes(NATIVE_TOOLS_NOTE), false, "codemode mode does not emit NATIVE_TOOLS_NOTE");
+
+			assert.equal(String(inactive.seen.opts?.prompt).includes(CODEMODE_NOTE), false, "codemode mode with inactive codemode suppresses CODEMODE_NOTE");
+		} finally {
+			fs.rmSync(active.dir, { recursive: true, force: true });
+			fs.rmSync(inactive.dir, { recursive: true, force: true });
+		}
+	});
 });
