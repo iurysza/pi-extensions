@@ -56,6 +56,7 @@
       "./packages/pi-ext/extensions/pi-telescope/index.ts",
       "./packages/pi-ext/extensions/compaction-model/index.ts",
       "./packages/pi-ext/extensions/width-guard/index.ts",
+      "./packages/pi-ext/extensions/agent-links/index.ts",
       "./packages/pi-agent-explorer/extensions/agent-explorer.ts",
       "./packages/pi-cursor-sdk/src/index.ts",
       "./packages/pi-cursor-cloud/src/index.ts",

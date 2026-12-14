@@ -1,0 +1,189 @@
+// Agent links: show live Herdr addresses in chat as `Name·t22n`, display only.
+//
+// An agent writes "asked t22n to rebase". Inside Herdr this renders as
+// "asked Project Layer Lead·t22n to rebase", with `·t22n` dimmed. The stored message, /export,
+// compaction, Inbox replies and other agents still see plain `t22n`: only Markdown rendering
+// changes. The address stays plain text (no OSC 8 link), so Herdr's built-in Cmd+click still
+// recognises it and opens its peek. Verified live: `Name·t22n`, dimmed or not, peeks t22n.
+//
+// Names come from `hc ls --json`, run asynchronously on session_start and before turns (at most
+// every 10 s). Rendering only reads the cached map, so nothing blocks startup or a frame. When the
+// map changes, the TUI is invalidated once so earlier messages pick up the names. Outside Herdr
+// (no HC_TERMINAL_ID) the extension does nothing.
+import { execFile } from "node:child_process";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Markdown } from "@earendil-works/pi-tui";
+import { BOLD, buildLabelMap, type LabelMap, mapKey, rewriteText } from "./core.ts";
+
+const PATCHED = Symbol.for("pi-ext.agent-links");
+const WIDGET_KEY = "agent-links";
+export const REFRESH_MS = 10_000;
+const HC_TIMEOUT_MS = 3_000;
+
+type InlineToken = { type: string; text?: string; tokens?: InlineToken[]; [key: string]: unknown };
+type StyleContext = { applyText: (text: string) => string; stylePrefix: string } | undefined;
+type MarkdownProto = {
+	renderInlineTokens: (this: MarkdownProto, tokens: InlineToken[], ctx?: StyleContext) => string;
+	getDefaultStylePrefix?: (this: MarkdownProto) => string;
+	[PATCHED]?: true;
+};
+
+let labels: LabelMap = new Map();
+
+/** For tests and the refresher: the map render reads. */
+export function setLabels(next: LabelMap): void {
+	labels = next;
+}
+export function getLabels(): LabelMap {
+	return labels;
+}
+
+// Token arrays this module built. A nested renderInlineTokens call on one of them is already done.
+const rewritten = new WeakSet<InlineToken[]>();
+// Children of links. pi-tui renders a link's label through renderInlineTokens too; leave it as written.
+const linkChildren = new WeakSet<InlineToken[]>();
+
+/**
+ * Returns tokens with live addresses in plain `text` tokens rewritten, or the same array when
+ * nothing changes. Never mutates the input: Markdown caches the lexer's tokens.
+ * Code spans, links, HTML and code blocks are not plain text tokens and are left alone.
+ */
+export function rewriteTokens(tokens: InlineToken[], map: LabelMap, restore: string, bold = false): InlineToken[] {
+	if (map.size === 0 || rewritten.has(tokens) || linkChildren.has(tokens)) return tokens;
+	let out: InlineToken[] | undefined;
+	for (let i = 0; i < tokens.length; i++) {
+		const token = tokens[i]!;
+		let next = token;
+		if (token.type === "link") {
+			if (Array.isArray(token.tokens)) linkChildren.add(token.tokens);
+		} else if (token.type === "text" && token.tokens?.length) {
+			const children = rewriteTokens(token.tokens, map, restore, bold);
+			if (children !== token.tokens) next = { ...token, tokens: children };
+		} else if (token.type === "text" && typeof token.text === "string") {
+			const text = rewriteText(token.text, map, bold ? restore + BOLD : restore);
+			if (text !== token.text) next = { ...token, text };
+		} else if ((token.type === "strong" || token.type === "em" || token.type === "del") && token.tokens?.length) {
+			const children = rewriteTokens(token.tokens, map, restore, bold || token.type === "strong");
+			if (children !== token.tokens) next = { ...token, tokens: children };
+		}
+		if (next !== token) {
+			out ??= tokens.slice(0, i);
+		}
+		out?.push(next);
+	}
+	if (!out) return tokens;
+	rewritten.add(out);
+	return out;
+}
+
+/** Patches Markdown's inline renderer once. Idempotent. */
+export function installMarkdownPatch(proto: unknown = Markdown.prototype): boolean {
+	const target = proto as MarkdownProto;
+	if (!target || typeof target.renderInlineTokens !== "function") return false;
+	if (target[PATCHED]) return true;
+	const original = target.renderInlineTokens;
+	target.renderInlineTokens = function agentLinksRenderInlineTokens(this: MarkdownProto, tokens, ctx) {
+		if (labels.size > 0 && Array.isArray(tokens)) {
+			try {
+				const restore = ctx?.stylePrefix ?? this.getDefaultStylePrefix?.() ?? "";
+				tokens = rewriteTokens(tokens, labels, restore);
+			} catch {
+				// Display sugar only: on any surprise, render the original tokens.
+			}
+		}
+		return original.call(this, tokens, ctx);
+	};
+	target[PATCHED] = true;
+	return true;
+}
+
+export type RunHc = () => Promise<string>;
+
+const runHcLs: RunHc = () =>
+	new Promise((resolve, reject) => {
+		execFile("hc", ["ls", "--json"], { timeout: HC_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
+			if (error) reject(error);
+			else resolve(stdout);
+		});
+	});
+
+/** Async, throttled, single-flight `hc ls` refresher. `onChange` runs when the label map changes. */
+export function createRefresher(options: {
+	run?: RunHc;
+	now?: () => number;
+	minIntervalMs?: number;
+	onChange?: () => void;
+}) {
+	const run = options.run ?? runHcLs;
+	const now = options.now ?? Date.now;
+	const minInterval = options.minIntervalMs ?? REFRESH_MS;
+	let lastStart = Number.NEGATIVE_INFINITY;
+	let inFlight: Promise<boolean> | undefined;
+	let key = mapKey(labels);
+
+	async function load(): Promise<boolean> {
+		try {
+			const next = buildLabelMap(JSON.parse(await run()));
+			const nextKey = mapKey(next);
+			if (nextKey === key) return false;
+			key = nextKey;
+			setLabels(next);
+			options.onChange?.();
+			return true;
+		} catch {
+			return false; // hc missing, slow or not JSON: keep the last map.
+		}
+	}
+
+	/** Starts a refresh unless one ran within the interval (force skips that). Never throws. */
+	function refresh(force = false): Promise<boolean> {
+		if (inFlight) return inFlight;
+		if (!force && now() - lastStart < minInterval) return Promise.resolve(false);
+		lastStart = now();
+		inFlight = load().finally(() => {
+			inFlight = undefined;
+		});
+		return inFlight;
+	}
+
+	return { refresh };
+}
+
+type RenderableTui = { invalidate?: () => void; requestRender?: (force?: boolean) => void };
+
+export default function agentLinks(pi: ExtensionAPI, env: NodeJS.ProcessEnv = process.env, run?: RunHc) {
+	if (!env.HC_TERMINAL_ID) return;
+	let tui: RenderableTui | undefined;
+	const refresher = createRefresher({
+		run,
+		onChange() {
+			// Markdown caches rendered lines and blocks; invalidate so earlier messages show the names.
+			try {
+				tui?.invalidate?.();
+				tui?.requestRender?.();
+			} catch {}
+		},
+	});
+
+	pi.on("session_start", (_event, ctx) => {
+		if (!ctx.hasUI) return;
+		installMarkdownPatch();
+		// Widget factories receive the live TUI. Grab it, render nothing, then drop the widget.
+		const setWidget = ctx.ui.setWidget.bind(ctx.ui) as (key: string, content: unknown, options?: unknown) => void;
+		try {
+			setWidget(WIDGET_KEY, (live: unknown) => {
+				tui = live as RenderableTui;
+				return { render: () => [], invalidate() {} };
+			}, { placement: "belowEditor" });
+		} finally {
+			setWidget(WIDGET_KEY, undefined);
+		}
+		void refresher.refresh(true);
+	});
+	pi.on("turn_start", (_event, ctx) => {
+		if (ctx.hasUI) void refresher.refresh();
+	});
+	pi.on("message_start", (_event, ctx) => {
+		if (ctx.hasUI) void refresher.refresh();
+	});
+}
