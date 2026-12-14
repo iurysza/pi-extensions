@@ -537,3 +537,25 @@ real("integration: multi-part wake under a spaced prefix", async () => {
     rmSync(store.dir, { recursive: true, force: true });
   }
 });
+
+test("the job poll writes the footer only when its text changes", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const h = harness({ flags: { memory: true }, pollMs: 1_000 });
+  let writes = 0;
+  const setStatus = h.ctx.ui.setStatus;
+  h.ctx.ui.setStatus = (key, value) => {
+    writes++;
+    setStatus(key, value);
+  };
+  await start(h);
+  assert.equal(h.status.get("optmem"), ON);
+  const afterStart = writes;
+  t.mock.timers.tick(1_000);
+  t.mock.timers.tick(1_000);
+  t.mock.timers.tick(1_000);
+  assert.equal(writes, afterStart, "an idle poll with no job never re-renders the TUI");
+  await h.command("read");
+  assert.equal(h.status.get("optmem"), READ);
+  assert.equal(writes, afterStart + 1);
+  await h.emit("session_shutdown");
+});

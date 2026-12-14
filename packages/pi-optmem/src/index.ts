@@ -124,6 +124,8 @@ export function registerOptMem(pi: ExtensionAPI, deps: OptMemDeps = {}): void {
   pi.registerFlag("memory-read", { description: "Start this session with OptMem memory read-only", type: "boolean" });
   pi.registerFlag("no-memory", { description: "Start this session with OptMem memory off", type: "boolean" });
 
+  // Pi re-renders the whole TUI on every setStatus call, so only write real changes.
+  let shownStatus: { text: string | undefined } | undefined;
   function updateStatus(ctx: ExtensionContext): void {
     if (!ctx.hasUI) return;
     const missing = mode !== "off" && !memoExists(paths().memoPath);
@@ -133,7 +135,10 @@ export function registerOptMem(pi: ExtensionAPI, deps: OptMemDeps = {}): void {
     } catch {
       job = undefined;
     }
-    ctx.ui.setStatus(STATUS_KEY, statusText(mode, missing, job));
+    const text = statusText(mode, missing, job);
+    if (shownStatus && shownStatus.text === text) return;
+    shownStatus = { text };
+    ctx.ui.setStatus(STATUS_KEY, text);
   }
 
   // Background jobs run in another process: poll their job file for the footer.
@@ -157,6 +162,7 @@ export function registerOptMem(pi: ExtensionAPI, deps: OptMemDeps = {}): void {
   pi.on("session_shutdown", async () => {
     if (poll) clearInterval(poll);
     poll = undefined;
+    shownStatus = undefined;
   });
 
   function setMode(next: MemoryMode, ctx: ExtensionContext): void {
@@ -188,6 +194,8 @@ export function registerOptMem(pi: ExtensionAPI, deps: OptMemDeps = {}): void {
 
     isSubagent = detectSubagent(ctx.mode, env);
     view = undefined;
+    // A new or reloaded session starts with a cleared footer.
+    shownStatus = undefined;
     // Reload keeps flag values, so applying them again would undo a /memory switch.
     const { resolution, persisted } = resolveForBranch(ctx, event.reason === "startup");
     source = resolution.source;
