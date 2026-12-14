@@ -44,6 +44,22 @@ export function formatResponseTime(endedAt: number, now = Date.now()): string {
   return `󰋚 ${Math.floor(hours / 24)}d ago`;
 }
 
+const SECOND_MS = 1000;
+const MINUTE_MS = 60 * SECOND_MS;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
+
+/**
+ * Milliseconds until formatResponseTime(endedAt) next changes. The label shows
+ * seconds under a minute, then minutes, hours and days, so an idle session only
+ * needs one render per minute (then per hour) instead of one per second.
+ */
+export function nextResponseAgeTickMs(endedAt: number, now = Date.now()): number {
+  const age = Math.max(0, now - endedAt);
+  const unit = age < MINUTE_MS ? SECOND_MS : age < HOUR_MS ? MINUTE_MS : age < DAY_MS ? HOUR_MS : DAY_MS;
+  return unit - (age % unit);
+}
+
 function lastResponseEndedAt(entries: readonly SessionEntry[]): number | null {
   for (let index = entries.length - 1; index >= 0; index--) {
     const entry = entries[index];
@@ -71,21 +87,29 @@ export default function customFooter(
   let footerDataRef: FooterData | null = null;
   let responseEndedAt: number | null = null;
   let settings: FooterSettings | undefined;
-  let responseAgeTimer: ReturnType<typeof setInterval> | undefined;
+  let responseAgeTimer: ReturnType<typeof setTimeout> | undefined;
 
   const clearTimer = () => {
-    if (responseAgeTimer) clearInterval(responseAgeTimer);
+    if (responseAgeTimer) clearTimeout(responseAgeTimer);
     responseAgeTimer = undefined;
+  };
+
+  // Re-render only when the "Nm ago" text changes, not every second.
+  const scheduleResponseAge = () => {
+    clearTimer();
+    if (responseEndedAt === null) return;
+    responseAgeTimer = setTimeout(() => {
+      responseAgeTimer = undefined;
+      tuiRef?.requestRender();
+      scheduleResponseAge();
+    }, nextResponseAgeTickMs(responseEndedAt));
+    responseAgeTimer.unref?.();
   };
 
   pi.on("session_start", async (_event, ctx) => {
     settings = loadSettings(ctx.cwd, ctx.isProjectTrusted());
     responseEndedAt = lastResponseEndedAt(ctx.sessionManager.getBranch());
-    clearTimer();
-    responseAgeTimer = setInterval(() => {
-      if (responseEndedAt !== null) tuiRef?.requestRender();
-    }, 1000);
-    responseAgeTimer.unref?.();
+    scheduleResponseAge();
 
     ctx.ui.setFooter((_footerTui, _footerTheme, footerData) => {
       footerDataRef = footerData;
@@ -146,11 +170,13 @@ export default function customFooter(
 
   pi.on("session_tree", (_event, ctx) => {
     responseEndedAt = lastResponseEndedAt(ctx.sessionManager.getBranch());
+    scheduleResponseAge();
     tuiRef?.requestRender();
   });
 
   pi.on("agent_end", () => {
     responseEndedAt = Date.now();
+    scheduleResponseAge();
     tuiRef?.requestRender();
   });
 

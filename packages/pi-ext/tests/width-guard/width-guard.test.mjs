@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { Markdown, TuiMainScreen, visibleWidth } from "@earendil-works/pi-tui";
-import widthGuard, { clampLines, installWidthGuard } from "../../extensions/width-guard/index.ts";
+import widthGuard, { MIN_RENDER_WIDTH, clampLines, installWidthGuard, narrowFrame } from "../../extensions/width-guard/index.ts";
 
 const identity = (text) => text;
 const theme = new Proxy({}, { get: () => identity });
@@ -76,5 +76,25 @@ describe("width guard", () => {
 		handlers.get("session_start")({}, { hasUI: true, ui });
 		assert.deepEqual(calls, [["width-guard", "function"], ["width-guard", "undefined"]]);
 		assert.doesNotThrow(() => crashScenario(tui));
+	});
+
+	it("skips the transcript below the minimum width and resumes when widened", () => {
+		const terminal = fakeTerminal(2);
+		const tui = new TuiMainScreen(terminal, false, "/tmp");
+		let childRenders = 0;
+		const long = "word ".repeat(2_000);
+		tui.addChild({ render(width) { childRenders++; return [long.slice(0, width)]; }, invalidate() {} });
+		installWidthGuard(tui);
+		for (const width of [0, 1, 2, MIN_RENDER_WIDTH - 1]) {
+			assert.deepEqual(tui.render(width), narrowFrame(width));
+			for (const line of tui.render(width)) assert.ok(visibleWidth(line) <= width);
+		}
+		assert.doesNotThrow(() => tui.doRender());
+		assert.equal(childRenders, 0, "children never render on a squeezed pane");
+		assert.deepEqual(tui.render(MIN_RENDER_WIDTH), [long.slice(0, MIN_RENDER_WIDTH)]);
+		assert.equal(childRenders, 1);
+		terminal.columns = 80;
+		assert.doesNotThrow(() => tui.doRender());
+		assert.equal(childRenders, 2);
 	});
 });
