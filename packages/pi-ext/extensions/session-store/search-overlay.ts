@@ -16,12 +16,35 @@ import type { Component, Focusable } from "@earendil-works/pi-tui";
 import { Input, Markdown, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { getMarkdownTheme } from "@earendil-works/pi-coding-agent";
-import type { SessionRecord, SearchResult } from "./db.js";
+import type { SearchResult } from "./db.js";
+import type { SearchResponse } from "./pilot-client.js";
 import { readFileSync } from "node:fs";
 
 export type SearchAction =
   | { type: "select"; path: string }
   | { type: "close" };
+
+/** One row in the list, from either backend. */
+export interface OverlayItem {
+  /** Pilot session key, or the transcript path for legacy rows. */
+  key: string;
+  /** Transcript path when known (opencode has none). */
+  path?: string;
+  agent: string;
+  title: string;
+  cwd: string;
+  project: string;
+  updatedAt: number;
+  messageCount: number;
+  snippet?: string;
+  matchedMsgIdx?: number | null;
+}
+
+export interface PreviewBlock {
+  role: "user" | "assistant";
+  text: string;
+  anchor?: boolean;
+}
 
 interface SearchOverlayOptions {
   theme: Theme;
@@ -29,7 +52,38 @@ interface SearchOverlayOptions {
   getTermCols: () => number;
   requestRender: () => void;
   onDone: (action: SearchAction) => void;
-  onSearch: (query: string) => SearchResult[];
+  onSearch: (query: string) => OverlayItem[] | Promise<OverlayItem[]>;
+  /** Defaults to parsing the Pi transcript at item.path. */
+  loadPreview?: (item: OverlayItem) => PreviewBlock[] | Promise<PreviewBlock[]>;
+}
+
+export function itemFromLegacy(result: SearchResult): OverlayItem {
+  const s = result.record;
+  return {
+    key: s.path,
+    path: s.path,
+    agent: "pi",
+    title: s.name || s.search_text.split("\n")[0]?.trim() || "(unnamed)",
+    cwd: s.cwd,
+    project: projectName(s.cwd),
+    updatedAt: s.last_activity_at,
+    messageCount: s.user_message_count + s.assistant_message_count,
+  };
+}
+
+export function itemsFromPilot(res: SearchResponse): OverlayItem[] {
+  return res.sessions.map((s) => ({
+    key: s.key,
+    path: s.file,
+    agent: s.agent,
+    title: s.title || s.preview || "(unnamed)",
+    cwd: s.cwd,
+    project: s.project || projectName(s.cwd),
+    updatedAt: s.updatedAt,
+    messageCount: s.messageCount,
+    snippet: s.snippet,
+    matchedMsgIdx: s.matchedMsgIdx ?? null,
+  }));
 }
 
 function padTo(s: string, w: number): string {
@@ -58,16 +112,8 @@ function projectName(cwd: string): string {
 
 // ── Preview cache ────────────────────────────────────────────────────────────
 
-interface PreviewBlock {
-  role: "user" | "assistant";
-  text: string;
-}
-
-const previewCache = new Map<string, PreviewBlock[]>();
-
-function loadPreview(path: string): PreviewBlock[] {
-  const cached = previewCache.get(path);
-  if (cached) return cached;
+/** Legacy preview: parse the whole Pi transcript. Pilot mode uses the bounded `read` op instead. */
+export function loadPreviewFromFile(path: string): PreviewBlock[] {
 
   const blocks: PreviewBlock[] = [];
   try {
@@ -90,9 +136,7 @@ function loadPreview(path: string): PreviewBlock[] {
   }
 
   // Keep last N messages for preview
-  const result = blocks.length > 30 ? blocks.slice(blocks.length - 30) : blocks;
-  previewCache.set(path, result);
-  return result;
+  return blocks.length > 30 ? blocks.slice(blocks.length - 30) : blocks;
 }
 
 function extractText(content: unknown): string {
@@ -122,7 +166,11 @@ export class SearchOverlay implements Component, Focusable {
     this.searchInput.focused = value;
   }
 
-  private results: SearchResult[] = [];
+  private results: OverlayItem[] = [];
+  private searchSeq = 0;
+  private searching = false;
+  private previewCache = new Map<string, PreviewBlock[] | "loading">();
+  private loadPreview: (item: OverlayItem) => PreviewBlock[] | Promise<PreviewBlock[]>;
   private selectedIndex = 0;
   private scrollOffset = 0;
   private searchInput: Input;
@@ -132,8 +180,7 @@ export class SearchOverlay implements Component, Focusable {
   private getTermCols: () => number;
   private requestRender: () => void;
   private onDone: (action: SearchAction) => void;
-  private onSearch: (query: string) => SearchResult[];
-  private lastSelectedPath: string | undefined;
+  private onSearch: (query: string) => OverlayItem[] | Promise<OverlayItem[]>;
 
   constructor(opts: SearchOverlayOptions) {
     this.theme = opts.theme;
@@ -143,15 +190,78 @@ export class SearchOverlay implements Component, Focusable {
     this.requestRender = opts.requestRender;
     this.onDone = opts.onDone;
     this.onSearch = opts.onSearch;
+    this.loadPreview = opts.loadPreview ?? ((item) => (item.path ? loadPreviewFromFile(item.path) : []));
 
     this.searchInput = new Input();
   }
 
   private doSearch(): void {
     const query = this.searchInput.getValue().trim();
-    this.results = query ? this.onSearch(query) : [];
+    const seq = ++this.searchSeq;
     this.selectedIndex = 0;
     this.scrollOffset = 0;
+    if (!query) {
+      this.results = [];
+      this.searching = false;
+      return;
+    }
+    let out: OverlayItem[] | Promise<OverlayItem[]>;
+    try {
+      out = this.onSearch(query);
+    } catch {
+      out = [];
+    }
+    if (Array.isArray(out)) {
+      this.results = out;
+      this.searching = false;
+      return;
+    }
+    this.searching = true;
+    out.then(
+      (items) => {
+        if (seq !== this.searchSeq) return; // a newer keystroke won
+        this.results = items;
+        this.searching = false;
+        this.selectedIndex = 0;
+        this.scrollOffset = 0;
+        this.requestRender();
+      },
+      () => {
+        if (seq !== this.searchSeq) return;
+        this.results = [];
+        this.searching = false;
+        this.requestRender();
+      },
+    );
+  }
+
+  /** Cached preview for an item; starts an async load and returns null while it runs. */
+  private previewFor(item: OverlayItem): PreviewBlock[] | null {
+    const cached = this.previewCache.get(item.key);
+    if (cached === "loading") return null;
+    if (cached) return cached;
+    let out: PreviewBlock[] | Promise<PreviewBlock[]>;
+    try {
+      out = this.loadPreview(item);
+    } catch {
+      out = [];
+    }
+    if (Array.isArray(out)) {
+      this.previewCache.set(item.key, out);
+      return out;
+    }
+    this.previewCache.set(item.key, "loading");
+    out.then(
+      (blocks) => {
+        this.previewCache.set(item.key, blocks);
+        this.requestRender();
+      },
+      () => {
+        this.previewCache.set(item.key, []);
+        this.requestRender();
+      },
+    );
+    return null;
   }
 
   handleInput(data: string): void {
@@ -193,7 +303,7 @@ export class SearchOverlay implements Component, Focusable {
     if (data === "\r" || data === "\n") {
       const result = this.results[this.selectedIndex];
       if (result) {
-        this.onDone({ type: "select", path: result.record.path });
+        this.onDone({ type: "select", path: result.path ?? result.key });
       }
       return;
     }
@@ -250,7 +360,7 @@ export class SearchOverlay implements Component, Focusable {
     // Right panel: preview
     const selected = this.results[this.selectedIndex];
     const rightLines = selected
-      ? this.buildPreview(selected.record, rightW, targetH)
+      ? this.buildPreview(selected, rightW, targetH)
       : this.centeredMessage(th.fg("dim", "(no session selected)"), rightW, targetH);
 
     // Assemble framed output
@@ -304,20 +414,19 @@ export class SearchOverlay implements Component, Focusable {
     const maxItems = this.getMaxListItems();
 
     if (results.length === 0) {
-      const msg = this.searchInput.getValue() ? "(no matches)" : "(type to search)";
+      const msg = this.searching ? "(searching…)" : this.searchInput.getValue() ? "(no matches)" : "(type to search)";
       lines.push("");
       lines.push(th.fg("dim", "  " + msg));
     } else {
       const end = Math.min(results.length, this.scrollOffset + maxItems);
       for (let i = this.scrollOffset; i < end; i++) {
-        const r = results[i];
-        const s = r.record;
+        const s = results[i];
         const isSel = i === this.selectedIndex;
 
-        const name = s.name || s.search_text.split("\n")[0]?.trim() || "(unnamed)";
-        const time = relativeTime(s.last_activity_at);
-        const msgs = `${s.user_message_count + s.assistant_message_count}msg`;
-        const proj = projectName(s.cwd);
+        const name = s.title || "(unnamed)";
+        const time = relativeTime(s.updatedAt);
+        const msgs = `${s.messageCount}msg`;
+        const proj = s.agent === "pi" ? s.project || projectName(s.cwd) : `${s.agent} · ${s.project || projectName(s.cwd)}`;
 
         // Line 1: cursor + name + time
         let primary: string;
@@ -344,31 +453,27 @@ export class SearchOverlay implements Component, Focusable {
 
   // ── Right panel: preview ───────────────────────────────────────────────────
 
-  private buildPreview(session: SessionRecord, w: number, h: number): string[] {
+  private buildPreview(session: OverlayItem, w: number, h: number): string[] {
     const th = this.theme;
     const lines: string[] = [];
 
-    if (session.path !== this.lastSelectedPath) {
-      this.lastSelectedPath = session.path;
-    }
-
     // Header
-    const name = session.name || session.search_text.split("\n")[0]?.trim() || "(unnamed)";
-    lines.push(truncateToWidth(" " + th.bold(th.fg("accent", name)), w));
+    lines.push(truncateToWidth(" " + th.bold(th.fg("accent", session.title || "(unnamed)")), w));
 
-    const msgs = `${session.user_message_count + session.assistant_message_count} msgs`;
-    const time = relativeTime(session.last_activity_at);
+    const msgs = `${session.messageCount} msgs`;
+    const time = relativeTime(session.updatedAt);
     const cwd = session.cwd || "";
-    lines.push(truncateToWidth(" " + th.fg("dim", `${msgs} · ${time} · ${cwd}`), w));
+    lines.push(truncateToWidth(" " + th.fg("dim", `${session.agent} · ${msgs} · ${time} · ${cwd}`), w));
     lines.push(th.fg("border", " " + "─".repeat(Math.max(0, w - 2))));
 
     // Conversation preview
-    const blocks = loadPreview(session.path);
+    const loaded = this.previewFor(session);
+    const blocks = loaded ?? [];
     const headerH = lines.length;
     const contentH = h - headerH;
 
     if (blocks.length === 0 || contentH <= 0) {
-      const emptyLines = this.centeredMessage(th.fg("dim", "(no preview)"), w, Math.max(0, contentH));
+      const emptyLines = this.centeredMessage(th.fg("dim", loaded === null ? "(loading…)" : "(no preview)"), w, Math.max(0, contentH));
       lines.push(...emptyLines);
       while (lines.length < h) lines.push("");
       return lines.slice(0, h);
@@ -380,6 +485,7 @@ export class SearchOverlay implements Component, Focusable {
     for (const block of blocks) {
       if (allContentLines.length > 0) allContentLines.push("");
 
+      if (block.anchor) allContentLines.push(" " + th.fg("warning", "▶ match"));
       if (block.role === "user") {
         const pill = th.bold(th.inverse(th.fg("accent", " USER ")));
         allContentLines.push(" " + pill);
@@ -430,6 +536,7 @@ export class SearchOverlay implements Component, Focusable {
   invalidate(): void {}
 
   dispose(): void {
-    previewCache.clear();
+    this.previewCache.clear();
+    this.searchSeq++;
   }
 }

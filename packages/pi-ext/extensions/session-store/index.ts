@@ -1,22 +1,24 @@
 /**
- * session-store — Full-text search across all pi sessions via SQLite FTS5 + BM25
+ * session-store — search past agent sessions.
  *
- * No archiving, no cleanup — purely a search index.
+ * Two backends, picked once at load:
+ *   Pilot (Herdr Pilot's cross-harness index, schema v4, warm loopback daemon). Pi never opens
+ *     or writes ~/.pi/agent/session-store.db; agent_end nudges the daemon to reindex this file.
+ *   Legacy (no Pilot on this machine): the Pi-only SQLite FTS5 index in db.ts, kept intact.
  *
  * Features:
- *   /search            — Interactive FTS search with preview
- *   search_sessions    — LLM tool for querying across sessions
- *   Auto-index on agent_end + catch-up on session_start
+ *   /search            — Interactive search with preview
+ *   search_sessions    — LLM tool: discover (query), read (session_id), browse (neither)
  */
 
 import { statSync } from "node:fs";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getMarkdownTheme } from "@earendil-works/pi-coding-agent";
-import { Container, Markdown, Text } from "@earendil-works/pi-tui";
-import { Type } from "typebox";
+import { Container, Markdown } from "@earendil-works/pi-tui";
 import {
   indexSession,
   searchSessions,
+  listIndexedSessions,
   getIndexedSessionsWithMtime,
   listSessionFiles,
   pruneMissingSessions,
@@ -24,7 +26,9 @@ import {
   getStats,
   isFtsAvailable,
 } from "./db.js";
-import { SearchOverlay } from "./search-overlay.js";
+import { SearchOverlay, itemFromLegacy, itemsFromPilot, type OverlayItem, type PreviewBlock } from "./search-overlay.js";
+import { callPilot, detectPilot, ensureWarmDaemonAsync, nudgeSync, type ReadResponse, type SearchResponse } from "./pilot-client.js";
+import { PROMPT_SNIPPET, SearchSessionsParams, TOOL_DESCRIPTION, runSearchSessions, type SearchToolDeps } from "./search-tool.js";
 
 let initialCatchUpDone = false;
 
@@ -126,14 +130,43 @@ async function catchUpScan(): Promise<string | undefined> {
   }
 }
 
+/** Overlay search through Pilot: sessions across all harnesses, best match first. */
+async function pilotOverlaySearch(query: string, currentFile: string | undefined): Promise<OverlayItem[]> {
+  const res = await callPilot<SearchResponse>("search", {
+    query,
+    sort: "best",
+    limit: 20,
+    excludeSession: currentFile ? [currentFile] : undefined,
+  });
+  return res.kind === "ok" ? itemsFromPilot(res.data) : [];
+}
+
+/** Overlay preview through Pilot's bounded `read`: no multi-MB JSONL parse. */
+async function pilotOverlayPreview(item: OverlayItem): Promise<PreviewBlock[]> {
+  const params = item.matchedMsgIdx !== null && item.matchedMsgIdx !== undefined
+    ? { session: item.key, around: item.matchedMsgIdx, window: 6, maxChars: 16000 }
+    : { session: item.key, tail: 12, maxChars: 16000 };
+  const res = await callPilot<ReadResponse>("read", params);
+  if (res.kind !== "ok") return [];
+  return res.data.messages.map((m) => ({ role: m.role, text: m.text, anchor: m.isAnchor === true }));
+}
+
 export default function (pi: ExtensionAPI) {
   let clearStatusTimer: ReturnType<typeof setTimeout> | undefined;
   let catchUpTimer: ReturnType<typeof setTimeout> | undefined;
-  // ── /search — Interactive FTS search ──
+  // Detect once per load: a few stats and one small read, never a connect or spawn.
+  const backend = detectPilot();
+  const pilotAvailable = backend.kind === "pilot";
+  let currentSessionFile: string | undefined;
+  let currentSessionId: string | undefined;
+
+  // ── /search — Interactive search ──
   pi.registerCommand("search", {
-    description: "Search across all indexed sessions via FTS5 + BM25",
+    description: pilotAvailable
+      ? "Search past sessions across all harnesses (Herdr Pilot index)"
+      : "Search across all indexed sessions via FTS5 + BM25",
     handler: async (_args, ctx: ExtensionCommandContext) => {
-      if (!isFtsAvailable()) {
+      if (!pilotAvailable && !isFtsAvailable()) {
         ctx.ui.notify("FTS5 not available — cannot search", "error");
         return;
       }
@@ -153,7 +186,10 @@ export default function (pi: ExtensionAPI) {
             getTermCols: () => tui.terminal?.columns ?? 120,
             requestRender: () => tui.requestRender(),
             onDone: done,
-            onSearch: (query) => searchSessions(query, 20),
+            onSearch: pilotAvailable
+              ? (query) => pilotOverlaySearch(query, ctx.sessionManager.getSessionFile())
+              : (query) => searchSessions(query, 20).map(itemFromLegacy),
+            loadPreview: pilotAvailable ? pilotOverlayPreview : undefined,
           });
         },
         {
@@ -175,94 +211,39 @@ export default function (pi: ExtensionAPI) {
   });
 
   // ── search_sessions — LLM tool ──
+  const toolDeps: SearchToolDeps = {
+    backend: () => (pilotAvailable ? "pilot" : "legacy"),
+    currentSession: () => ({ file: currentSessionFile, id: currentSessionId }),
+    callPilot: (op, params, signal) => callPilot(op, params, { signal }),
+    legacy: {
+      search: (query, limit) => searchSessions(query, limit),
+      list: (limit) => listIndexedSessions({ limit }),
+      listFiles: listSessionFiles,
+    },
+  };
+
   pi.registerTool({
     name: "search_sessions",
     label: "Search Sessions",
-    description:
-      "Search across all indexed pi sessions using full-text search (FTS5 + BM25). " +
-      "Returns matching sessions ranked by relevance. Use to find sessions related to a " +
-      "topic, technology, task, or decision without loading individual session files. " +
-      "The results include session path, project directory, and matching text snippets.",
-    promptSnippet: "search_sessions — find relevant past sessions by keyword",
-    parameters: Type.Object({
-      query: Type.String({
-        description:
-          "Search query. Supports plain keywords (AND by default), exact phrases in quotes, " +
-          "and prefix matching (e.g., 'auth middleware').",
-      }),
-      limit: Type.Optional(
-        Type.Number({
-          default: 10,
-          description: "Maximum number of results to return (default: 10)",
-        }),
-      ),
-    }),
+    description: TOOL_DESCRIPTION,
+    promptSnippet: PROMPT_SNIPPET,
+    parameters: SearchSessionsParams,
 
-    async execute(_toolCallId, params, _signal, onUpdate, _ctx) {
-      const { query, limit = 10 } = params;
-
-      if (!isFtsAvailable()) {
-        return {
-          content: [
-            {
-              type: "text" as const,
-              text: "Error: FTS5 is not available in this SQLite build.",
-            },
-          ],
-          details: { error: true },
-        };
-      }
-
-      onUpdate?.({
-        content: [{ type: "text", text: `Searching: "${query}"` }],
-        details: { status: "loading", query },
-      });
-
-      const results = searchSessions(query, limit);
-
-      if (results.length === 0) {
-        return {
-          content: [
-            {
-              type: "text" as const,
-              text: `No sessions found for: "${query}"`,
-            },
-          ],
-          details: { empty: true, query },
-        };
-      }
-
-      const lines: string[] = [
-        `Found ${results.length} session${results.length === 1 ? "" : "s"} for "${query}":`,
-        "",
-      ];
-
-      for (let i = 0; i < results.length; i++) {
-        const r = results[i];
-        const s = r.record;
-        const proj = s.cwd ? s.cwd.split("/").pop() || s.cwd : "unknown";
-        const msgs = s.user_message_count + s.assistant_message_count;
-        const date = new Date(s.last_activity_at).toISOString().slice(0, 10);
-
-        lines.push(`${i + 1}. **${proj}** · ${date} · ${msgs} msgs · rank ${r.rank.toFixed(2)}`);
-        lines.push(`   Path: \`${s.path}\``);
-
-        // Show first matching snippet from search_text
-        const firstLine = s.search_text.split("\n")[0]?.trim();
-        if (firstLine && firstLine.length > 10) {
-          const snippet = firstLine.length > 120 ? firstLine.slice(0, 120) + "…" : firstLine;
-          lines.push(`   > ${snippet}`);
+    async execute(_toolCallId, params, signal, onUpdate, ctx) {
+      // The tool context is authoritative; the session_start capture covers callers without one.
+      try {
+        const sm = ctx?.sessionManager;
+        if (sm) {
+          currentSessionFile = sm.getSessionFile?.();
+          currentSessionId = sm.getSessionId?.();
         }
-        lines.push("");
+      } catch {
+        // keep the captured values
       }
-
-      return {
-        content: [{ type: "text" as const, text: lines.join("\n") }],
-        details: {
-          query,
-          resultCount: results.length,
-        },
-      };
+      const label = params.session_id ? `Reading ${params.session_id}` : params.query ? `Searching: "${params.query}"` : "Listing recent sessions";
+      onUpdate?.({ content: [{ type: "text", text: label }], details: { status: "loading" } });
+      const out = await runSearchSessions(params, toolDeps, signal);
+      return { content: [{ type: "text" as const, text: out.text }], details: out.details };
     },
 
     renderResult(result, _options, theme, _ctx) {
@@ -282,6 +263,17 @@ export default function (pi: ExtensionAPI) {
 
   // ── session_start — catch-up scan ──
   pi.on("session_start", async (_event, ctx) => {
+    try {
+      currentSessionFile = ctx.sessionManager?.getSessionFile?.();
+      currentSessionId = ctx.sessionManager?.getSessionId?.();
+    } catch {
+      // older hosts or test contexts without a session manager
+    }
+    // Pilot owns indexing: never open or scan session-store.db. Warm its daemon in the background.
+    if (pilotAvailable) {
+      if (ctx.hasUI) ensureWarmDaemonAsync();
+      return;
+    }
     // Headless runs (--print, scheduled jobs) skip the catch-up scan; the next interactive start indexes their sessions.
     if (!ctx.hasUI) return;
 
@@ -307,6 +299,12 @@ export default function (pi: ExtensionAPI) {
 
   // ── agent_end — incremental index of current session ──
   pi.on("agent_end", async (_event, ctx) => {
+    if (pilotAvailable) {
+      // Fire and forget: the daemon reindexes just this file so the turn is searchable now.
+      const file = ctx.sessionManager?.getSessionFile?.();
+      if (file) void nudgeSync(file);
+      return;
+    }
     try {
       maybeIndexCurrent(ctx);
     } catch (err) {
@@ -328,7 +326,8 @@ export default function (pi: ExtensionAPI) {
     if (ctx.hasUI) {
       ctx.ui.setStatus("session-store", undefined);
     }
-    closeDb();
+    // Pilot mode never opened the DB; closeDb() is a no-op then, but skip it to keep the path obvious.
+    if (!pilotAvailable) closeDb();
     initialCatchUpDone = false;
   });
 }

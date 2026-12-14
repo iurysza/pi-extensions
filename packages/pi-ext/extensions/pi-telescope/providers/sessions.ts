@@ -19,6 +19,13 @@ import {
 	searchSessions as searchStoredSessions,
 	type SessionRecord,
 } from "../../session-store/db.js";
+import {
+	callPilot,
+	isPilotAvailable,
+	type ListResponse,
+	type SearchResponse,
+	type SessionSummary,
+} from "../../session-store/pilot-client.js";
 
 const SESSION_BASE = join(process.env.HOME ?? "~", ".pi/agent/sessions");
 
@@ -147,7 +154,51 @@ function findSessionsFromFiles(): SessionInfo[] {
 	return results;
 }
 
-function findSessions(): SessionInfo[] {
+/** Pilot rows for Pi sessions with a transcript on disk, in telescope's shape. */
+export function summaryToInfo(s: SessionSummary): SessionInfo | null {
+	if (!s.file) return null;
+	return {
+		path: s.file,
+		cwd: s.cwd,
+		name: s.title && s.title !== s.preview ? s.title : undefined,
+		firstMessage: (s.preview || s.title || "(empty)").split("\n")[0]?.trim() || "(empty)",
+		modified: new Date(s.updatedAt || Date.now()),
+		messageCount: s.messageCount,
+	};
+}
+
+function pilotInfos(sessions: SessionSummary[]): SessionInfo[] {
+	return sessions.map(summaryToInfo).filter((info): info is SessionInfo => info !== null && existsSync(info.path));
+}
+
+/** Pilot first (Pi sessions only), null when Pilot is absent or failed so callers fall back. */
+async function pilotList(): Promise<SessionInfo[] | null> {
+	if (!isPilotAvailable()) return null;
+	const res = await callPilot<ListResponse>("list", { agent: "pi", limit: 2000 });
+	return res.kind === "ok" ? pilotInfos(res.data.sessions ?? []) : null;
+}
+
+async function pilotSearch(query: string): Promise<SessionInfo[] | null> {
+	if (!isPilotAvailable()) return null;
+	const res = await callPilot<SearchResponse>("search", { query, agent: "pi", sort: "best", limit: 200 });
+	return res.kind === "ok" ? pilotInfos(res.data.sessions ?? []) : null;
+}
+
+async function findSessions(): Promise<SessionInfo[]> {
+	if (isPilotAvailable()) {
+		// Pilot owns the index here: never open session-store.db (that would recreate it).
+		try {
+			const viaPilot = await pilotList();
+			if (viaPilot && viaPilot.length > 0) return viaPilot;
+		} catch {
+			// fall through to the direct scan
+		}
+		return findSessionsFromFiles();
+	}
+	return findSessionsLocal();
+}
+
+function findSessionsLocal(): SessionInfo[] {
 	try {
 		const indexed = listIndexedSessions({ limit: 5000 })
 			.filter((record) => existsSync(record.path))
@@ -159,21 +210,38 @@ function findSessions(): SessionInfo[] {
 	return findSessionsFromFiles();
 }
 
-function searchSessions(query: string): SessionInfo[] {
+async function searchSessions(query: string): Promise<SessionInfo[]> {
 	const trimmed = query.trim();
 	if (!trimmed) return findSessions();
 
+	if (isPilotAvailable()) {
+		try {
+			const viaPilot = await pilotSearch(trimmed);
+			if (viaPilot) return viaPilot;
+		} catch {
+			// fall through to the direct scan
+		}
+		return scanFilter(trimmed);
+	}
+	return searchSessionsLocal(trimmed);
+}
+
+function searchSessionsLocal(trimmed: string): SessionInfo[] {
 	try {
 		return searchStoredSessions(trimmed, 500)
 			.filter((result) => existsSync(result.record.path))
 			.map((result) => recordToInfo(result.record));
 	} catch {
-		const lower = trimmed.toLowerCase();
-		return findSessionsFromFiles().filter((session) => {
-			const text = `${session.name ?? ""} ${session.firstMessage} ${session.cwd}`.toLowerCase();
-			return text.includes(lower);
-		});
+		return scanFilter(trimmed);
 	}
+}
+
+function scanFilter(trimmed: string): SessionInfo[] {
+	const lower = trimmed.toLowerCase();
+	return findSessionsFromFiles().filter((session) => {
+		const text = `${session.name ?? ""} ${session.firstMessage} ${session.cwd}`.toLowerCase();
+		return text.includes(lower);
+	});
 }
 
 // ── Message extraction ───────────────────────────────

@@ -7,6 +7,9 @@ import { mock, test } from "node:test";
 const originalHome = process.env.HOME;
 const home = await mkdtemp(join(tmpdir(), "session-store-test-"));
 process.env.HOME = home;
+// Legacy mode: no Pilot on this "machine", so db.ts indexes as before.
+const originalPilot = process.env.PILOT_SESSIONS_SCRIPT;
+process.env.PILOT_SESSIONS_SCRIPT = "";
 
 const { default: sessionStore, CATCH_UP_DELAY_MS } = await import("../../extensions/session-store/index.ts");
 
@@ -19,6 +22,8 @@ async function runDeferredScan() {
 test.after(async () => {
   mock.timers.reset();
   process.env.HOME = originalHome;
+  if (originalPilot === undefined) delete process.env.PILOT_SESSIONS_SCRIPT;
+  else process.env.PILOT_SESSIONS_SCRIPT = originalPilot;
   await rm(home, { recursive: true, force: true });
 });
 
@@ -143,4 +148,41 @@ test("shutdown before the deferred scan cancels it", async () => {
   await runDeferredScan();
   assert.match(statuses.at(-1), /^🔍 Indexed 1 sessions/);
   await handlers.get("session_shutdown")({}, ctx);
+});
+
+test("legacy search_sessions: query, browse and read a Pi transcript by id", async () => {
+  const tools = new Map();
+  const handlers = new Map();
+  sessionStore({ on: (e, h) => handlers.set(e, h), registerCommand() {}, registerTool: (t) => tools.set(t.name, t) });
+  const dir = join(home, ".pi", "agent", "sessions", "legacy");
+  await mkdir(dir, { recursive: true });
+  const file = join(dir, "2026-01-04_legacy-id.jsonl");
+  const lines = [{ type: "session", version: 3, id: "legacy-id", timestamp: "2026-01-04T00:00:00.000Z", cwd: "/work/legacyproj" }];
+  for (let i = 0; i < 10; i++) {
+    lines.push({ type: "message", id: `m${i}`, parentId: null, timestamp: "2026-01-04T00:00:01.000Z", message: { role: i % 2 ? "assistant" : "user", content: i === 4 ? "the zanzibar decision" : `turn ${i}` } });
+  }
+  await writeFile(file, `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`);
+  const { indexSession } = await import("../../extensions/session-store/db.ts");
+  indexSession(file);
+
+  const tool = tools.get("search_sessions");
+  const ctx = { sessionManager: { getSessionFile: () => undefined, getSessionId: () => "other" } };
+  const hit = await tool.execute("a", { query: "zanzibar" }, undefined, undefined, ctx);
+  assert.equal(hit.details.backend, "legacy");
+  assert.match(hit.content[0].text, /pi · legacyproj/);
+  assert.match(hit.content[0].text, /zanzibar/);
+
+  const self = await tool.execute("b", { query: "zanzibar" }, undefined, undefined, { sessionManager: { getSessionFile: () => file, getSessionId: () => "legacy-id" } });
+  assert.match(self.content[0].text, /^0 hits/);
+  assert.match(self.content[0].text, /Hid 1 hit/);
+
+  const browse = await tool.execute("c", { project: "legacyproj" }, undefined, undefined, ctx);
+  assert.match(browse.content[0].text, /key=.*legacy-id\.jsonl/);
+
+  const read = await tool.execute("d", { session_id: "legacy-id", around_message: 4, window: 1 }, undefined, undefined, ctx);
+  assert.match(read.content[0].text, /showing #3–#5/);
+  assert.match(read.content[0].text, /MATCH\]\nthe zanzibar decision/);
+
+  const other = await tool.execute("e", { query: "zanzibar", agent: "codex" }, undefined, undefined, ctx);
+  assert.match(other.content[0].text, /^0 hits/);
 });
