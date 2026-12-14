@@ -210,14 +210,32 @@ function findOnPath(name: string, env: NodeJS.ProcessEnv): string | null {
   return null;
 }
 
+/** True for a regular file with any execute bit set. */
+function isExecutableFile(path: string): boolean {
+  try {
+    const st = statSync(path);
+    return st.isFile() && (st.mode & 0o111) !== 0;
+  } catch {
+    return false;
+  }
+}
+
+/** Where `herdr/pilot/scripts/build-native.sh` installs the Go engine (`pilot-sessions-native`). */
+export function nativeBinPath(env: NodeJS.ProcessEnv = process.env): string {
+  return join(env.HOME ?? "", ".local", "bin", "pilot-sessions-native");
+}
+
 export type ScriptDiscovery =
   | { kind: "found"; script: PilotScript; schemaVersion: number }
   | { kind: "disabled" }
   | { kind: "missing" };
 
 /**
- * Discovery order (spec B1): PILOT_SESSIONS_SCRIPT / PILOT_SESSIONS_BIN, the live Herdr mod,
- * the dev checkout, then `pilot-sessions` on PATH. An indexer older than schema v4 does not
+ * Discovery order (spec B1): PILOT_SESSIONS_SCRIPT / PILOT_SESSIONS_BIN, the Go native engine
+ * (~/.local/bin/pilot-sessions-native), the live Herdr mod, the dev checkout, then
+ * `pilot-sessions` on PATH. The native engine comes before the Node indexers so a cold call
+ * (the warm daemon exits after its idle timeout) wakes the ~12 MB Go daemon, not the ~146 MB
+ * Node one. It speaks the same CLI flags, `serve --detach`, daemon protocol v2 and schema v4. An indexer older than schema v4 does not
  * count: it lacks `read`, `facets` and the daemon, so Pi keeps its own index.
  * An env override set to "" disables Pilot (tests, or opting out on one machine).
  */
@@ -233,6 +251,11 @@ export function discoverPilotScript(env: NodeJS.ProcessEnv = process.env): Scrip
     const schemaVersion = indexer ? readSchemaVersion(indexer) : MIN_SCHEMA_VERSION;
     if (schemaVersion < MIN_SCHEMA_VERSION) return { kind: "missing" };
     return { kind: "found", script: { path: value, viaNode }, schemaVersion };
+  }
+
+  const native = nativeBinPath(env);
+  if (isExecutableFile(native)) {
+    return { kind: "found", script: { path: native, viaNode: false }, schemaVersion: MIN_SCHEMA_VERSION };
   }
 
   const home = env.HOME ?? "";

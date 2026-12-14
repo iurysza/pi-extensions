@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -79,6 +79,77 @@ test("finds pilot-sessions on PATH through its bin/ -> mod/pilot layout", () => 
   const found = discoverPilotScript({ ...m.env, PATH: `${join(pilotRoot, "bin")}:/usr/bin` });
   assert.equal(found.kind, "found");
   assert.equal(found.script.viaNode, false);
+});
+
+/** A fake Go engine at ~/.local/bin/pilot-sessions-native: echoes its argv as JSON and logs it. */
+function writeFakeNative(home, { mode = 0o755 } = {}) {
+  const dir = join(home, ".local", "bin");
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, "pilot-sessions-native");
+  const log = join(dir, "calls.log");
+  writeFileSync(
+    path,
+    `#!${process.execPath}
+const argv = process.argv.slice(2);
+require("node:fs").appendFileSync(${JSON.stringify(log)}, JSON.stringify(argv) + "\\n");
+if (argv[0] === "serve") process.exit(0);
+process.stdout.write(JSON.stringify({ ok: true, engine: "go", op: argv[0], argv: argv.slice(1), sessions: [] }));
+`,
+    { mode },
+  );
+  // writeFileSync keeps an existing file's mode; force the requested one.
+  chmodSync(path, mode);
+  return { path, log };
+}
+
+function loggedCalls(log) {
+  try {
+    return readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  } catch {
+    return [];
+  }
+}
+
+test("prefers the Go native engine over the Herdr mod and dev checkout", () => {
+  const m = machine();
+  writeFakeCli(join(m.home, ".config", "herdr-app", "mods", "pilot"));
+  writeFakeCli(join(m.home, "dev", "personal", "tools", "herdr", "pilot", "mod", "pilot"));
+  const native = writeFakeNative(m.home);
+  const found = discoverPilotScript(m.env);
+  assert.equal(found.kind, "found");
+  assert.deepEqual(found.script, { path: native.path, viaNode: false });
+  assert.equal(found.schemaVersion, 4);
+});
+
+test("falls back to session-index.mjs when the native engine is absent or not executable", () => {
+  const m = machine();
+  const modDir = join(m.home, ".config", "herdr-app", "mods", "pilot");
+  writeFakeCli(modDir);
+  assert.deepEqual(discoverPilotScript(m.env).script, { path: join(modDir, "session-index.mjs"), viaNode: true });
+  writeFakeNative(m.home, { mode: 0o644 });
+  assert.deepEqual(discoverPilotScript(m.env).script, { path: join(modDir, "session-index.mjs"), viaNode: true }, "a non-executable file is skipped");
+});
+
+test("PILOT_SESSIONS_SCRIPT / PILOT_SESSIONS_BIN still win over the native engine", () => {
+  const m = machine();
+  writeFakeNative(m.home);
+  const cli = writeFakeCli(join(m.root, "cli"));
+  assert.equal(discoverPilotScript({ ...m.env, PILOT_SESSIONS_SCRIPT: cli }).script.path, cli);
+  assert.equal(discoverPilotScript({ ...m.env, PILOT_SESSIONS_BIN: "" }).kind, "disabled");
+});
+
+test("cold call with the native engine: runs it directly and wakes it with serve --detach", async () => {
+  const m = machine();
+  writeFakeCli(join(m.home, ".config", "herdr-app", "mods", "pilot"), { body: `process.stdout.write(JSON.stringify({ ok: true, engine: "node" }));` });
+  const native = writeFakeNative(m.home);
+  const res = await callPilot("search", { query: "x", maxChars: 900 }, { env: m.env });
+  assert.equal(res.kind, "ok");
+  assert.equal(res.via, "cli");
+  assert.equal(res.data.engine, "go");
+  assert.deepEqual(res.data.argv, ["--query", "x", "--max-chars", "900"]);
+  // serve --detach is spawned detached; give it a moment to log.
+  for (let i = 0; i < 50 && !loggedCalls(native.log).some((a) => a[0] === "serve"); i++) await new Promise((r) => setTimeout(r, 20));
+  assert.ok(loggedCalls(native.log).some((a) => a.join(" ") === "serve --detach"), "warm daemon started through the Go engine");
 });
 
 test("daemon state needs version 2, a live pid, and a token", async () => {
