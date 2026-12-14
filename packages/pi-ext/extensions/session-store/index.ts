@@ -29,6 +29,7 @@ import {
 import { SearchOverlay, itemFromLegacy, itemsFromPilot, type OverlayItem, type PreviewBlock } from "./search-overlay.js";
 import { callPilot, detectPilot, ensureWarmDaemonAsync, nudgeSync, type ReadResponse, type SearchResponse } from "./pilot-client.js";
 import { PROMPT_SNIPPET, SearchSessionsParams, TOOL_DESCRIPTION, runSearchSessions, type SearchToolDeps } from "./search-tool.js";
+import { SearchSessionsOutput } from "./structured.js";
 
 let initialCatchUpDone = false;
 
@@ -228,6 +229,8 @@ export default function (pi: ExtensionAPI) {
     description: TOOL_DESCRIPTION,
     promptSnippet: PROMPT_SNIPPET,
     parameters: SearchSessionsParams,
+    // codemode scripts get `structuredContent` (a plain object) instead of the text.
+    outputSchema: SearchSessionsOutput,
 
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
       // The tool context is authoritative; the session_start capture covers callers without one.
@@ -243,7 +246,7 @@ export default function (pi: ExtensionAPI) {
       const label = params.session_id ? `Reading ${params.session_id}` : params.query ? `Searching: "${params.query}"` : "Listing recent sessions";
       onUpdate?.({ content: [{ type: "text", text: label }], details: { status: "loading" } });
       const out = await runSearchSessions(params, toolDeps, signal);
-      return { content: [{ type: "text" as const, text: out.text }], details: out.details };
+      return { content: [{ type: "text" as const, text: out.text }], details: out.details, structuredContent: out.structured };
     },
 
     renderResult(result, _options, theme, _ctx) {

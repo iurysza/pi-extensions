@@ -33,6 +33,8 @@ export type PilotParams = Record<string, string | number | boolean | string[] | 
 
 // ── Contract DTOs (spec "Shared DTOs") ─────────────────────────────────────
 
+export type SessionTags = Record<string, string[]>;
+
 export interface HighlightSpan {
   start: number;
   end: number;
@@ -62,6 +64,8 @@ export interface SessionSummary {
   isSubagent: boolean;
   parentKey: string | null;
   score?: number;
+  /** Session tags (Go engine, additive): `{ project: ["agent-infra"] }`. */
+  tags?: SessionTags;
 }
 
 export interface MessageHit {
@@ -81,6 +85,7 @@ export interface MessageHit {
   isSubagent: boolean;
   parentKey: string | null;
   score: number;
+  tags?: SessionTags;
 }
 
 export interface SearchResponse {
@@ -136,6 +141,7 @@ export interface ReadResponse {
     isSubagent: boolean;
     parentKey: string | null;
     resumeArgv?: string[];
+    tags?: SessionTags;
   };
   totalMessages: number;
   range: { startIdx: number; endIdx: number };

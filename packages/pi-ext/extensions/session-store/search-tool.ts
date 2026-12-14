@@ -29,6 +29,14 @@ import {
   type LegacyHit,
 } from "./format.js";
 import { readPiSessionFile } from "./legacy-read.js";
+import {
+  structuredBrowse,
+  structuredError,
+  structuredLegacy,
+  structuredRead,
+  structuredSearch,
+  type SearchSessionsStructured,
+} from "./structured.js";
 import type { SearchResult, SessionRecord } from "./db.js";
 
 const AGENTS = ["all", "pi", "claude", "codex", "cursor", "agy", "opencode"] as const;
@@ -107,8 +115,11 @@ export interface SearchToolDeps {
 }
 
 export interface ToolOutput {
+  /** Compact text for the model (direct calls). */
   text: string;
   details: Record<string, unknown>;
+  /** `structuredContent` for codemode scripts; matches SearchSessionsOutput. */
+  structured: SearchSessionsStructured;
 }
 
 const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, Math.floor(n)));
@@ -145,7 +156,11 @@ function isExcluded(keys: Array<string | undefined>, excluded: Set<string>): boo
 }
 
 function errorOutput(mode: Mode, error: string, code?: string): ToolOutput {
-  return { text: `search_sessions ${mode} failed: ${error}`, details: { mode, error: true, code } };
+  return { text: `search_sessions ${mode} failed: ${error}`, details: { mode, error: true, code }, structured: structuredError(mode, error, { code }) };
+}
+
+function notFoundOutput(mode: Mode, text: string, details: Record<string, unknown>): ToolOutput {
+  return { text, details, structured: structuredError(mode, text, { code: "NOT_FOUND", notFound: true }) };
 }
 
 export async function runSearchSessions(p: SearchSessionsInput, deps: SearchToolDeps, signal?: AbortSignal): Promise<ToolOutput> {
@@ -168,18 +183,18 @@ export async function runSearchSessions(p: SearchSessionsInput, deps: SearchTool
     };
     if (backend === "pilot") {
       const res = await deps.callPilot<ReadResponse>("read", readParams, signal);
-      if (res.kind === "ok") return { text: formatReadResult(res.data, { maxChars, now }), details: { mode, backend, via: res.via, key: res.data.session.key, range: res.data.range } };
+      if (res.kind === "ok") return { text: formatReadResult(res.data, { maxChars, now }), details: { mode, backend, via: res.via, key: res.data.session.key, range: res.data.range }, structured: structuredRead(res.data, backend) };
       if (res.kind === "unavailable") return errorOutput(mode, "Pilot index became unavailable; restart Pi to use the local index.");
       if (res.kind === "error") {
-        if (res.code === "NOT_FOUND") return { text: `No session found for session_id="${readParams.session}". Use a key from a search hit.`, details: { mode, backend, notFound: true } };
+        if (res.code === "NOT_FOUND") return notFoundOutput(mode, `No session found for session_id="${readParams.session}". Use a key from a search hit.`, { mode, backend, notFound: true });
         return errorOutput(mode, res.error, res.code);
       }
     }
     const path = resolveLegacyPath(readParams.session, deps.legacy.listFiles);
-    if (!path) return { text: `No Pi session file found for session_id="${readParams.session}". Pass the key/path from a search hit.`, details: { mode, backend: "legacy", notFound: true } };
+    if (!path) return notFoundOutput(mode, `No Pi session file found for session_id="${readParams.session}". Pass the key/path from a search hit.`, { mode, backend: "legacy", notFound: true });
     try {
       const data = readPiSessionFile(path, { ...readParams, role: readParams.role as any });
-      return { text: formatReadResult(data, { maxChars, now }), details: { mode, backend: "legacy", key: path, range: data.range } };
+      return { text: formatReadResult(data, { maxChars, now }), details: { mode, backend: "legacy", key: path, range: data.range }, structured: structuredRead(data, "legacy") };
     } catch (err) {
       return errorOutput(mode, err instanceof Error ? err.message : String(err));
     }
@@ -210,6 +225,7 @@ export async function runSearchSessions(p: SearchSessionsInput, deps: SearchTool
         return {
           text: formatSearchResult(final, { maxChars, now }),
           details: { mode, backend, via: res.via, query: p.query, hits: final.sessions.length, matchMode: final.matchMode, hiddenExcluded: final.hiddenExcluded, indexing: final.indexing },
+          structured: structuredSearch(final, backend),
         };
       }
       if (res.kind === "error") return errorOutput(mode, res.error, res.code);
@@ -221,9 +237,11 @@ export async function runSearchSessions(p: SearchSessionsInput, deps: SearchTool
         const sessions = res.data.sessions ?? [];
         const visible = sessions.filter((s) => !isExcluded([s.key, s.id, s.file], excludedSet));
         const hidden = sessions.length - visible.length;
+        const page = { ...res.data, sessions: visible.slice(0, limit) };
         return {
-          text: formatBrowseResult({ ...res.data, sessions: visible.slice(0, limit) }, { maxChars, now, hiddenExcluded: hidden }),
+          text: formatBrowseResult(page, { maxChars, now, hiddenExcluded: hidden }),
           details: { mode, backend, via: res.via, hits: Math.min(limit, visible.length), hiddenExcluded: hidden },
+          structured: structuredBrowse(page, hidden),
         };
       }
       if (res.kind === "error") return errorOutput(mode, res.error, res.code);
@@ -265,6 +283,7 @@ export async function runSearchSessions(p: SearchSessionsInput, deps: SearchTool
   return {
     text: formatLegacySearch(label, hits, { maxChars, now, hiddenExcluded: hidden }),
     details: { mode, backend: "legacy", query: p.query, hits: hits.length, hiddenExcluded: hidden },
+    structured: structuredLegacy(mode, label, hits, hidden),
   };
 }
 

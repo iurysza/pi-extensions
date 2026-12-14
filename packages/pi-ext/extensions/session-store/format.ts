@@ -49,9 +49,14 @@ function sessionTag(s: { agent: string; project: string; branch: string }): stri
   return [s.agent, s.project || "?", s.branch].filter(Boolean).join(" · ");
 }
 
-interface Hit {
+export interface Hit {
   key: string;
+  id: string;
   agent: string;
+  cwd: string;
+  file?: string;
+  parentKey: string | null;
+  tags?: Record<string, string[]>;
   project: string;
   branch: string;
   when: number;
@@ -63,7 +68,8 @@ interface Hit {
   subagent: boolean;
 }
 
-function hitsFromSearch(res: SearchResponse): Hit[] {
+/** Display order of search hits; shared by the text formatter and the codemode payload. */
+export function hitsFromSearch(res: SearchResponse): Hit[] {
   // Grouped responses carry message hits; prefer them, one per session, then sessions without one.
   const hits: Hit[] = [];
   const seen = new Set<string>();
@@ -86,7 +92,12 @@ function hitsFromSearch(res: SearchResponse): Hit[] {
 function hitFromSession(s: SessionSummary): Hit {
   return {
     key: s.key,
+    id: s.id,
     agent: s.agent,
+    cwd: s.cwd,
+    file: s.file,
+    parentKey: s.parentKey ?? null,
+    tags: s.tags,
     project: s.project,
     branch: s.branch,
     when: s.updatedAt,
@@ -102,7 +113,12 @@ function hitFromSession(s: SessionSummary): Hit {
 function hitFromMessage(m: MessageHit, s: SessionSummary | undefined): Hit {
   return {
     key: m.sessionKey,
+    id: m.sessionId,
     agent: m.agent,
+    cwd: m.cwd,
+    file: m.file ?? s?.file,
+    parentKey: m.parentKey ?? null,
+    tags: m.tags ?? s?.tags,
     project: m.project,
     branch: m.branch,
     when: m.ts || s?.updatedAt || 0,
