@@ -61,13 +61,14 @@ function createHarness(t: TestContext, options?: {
   const busHandlers = new Map<string, Set<(data: unknown) => void>>();
   const busEvents: Array<{ channel: string; data: unknown }> = [];
   const statuses: Array<string | undefined> = [];
+  let branchReads = 0;
   const branch = options?.branch ?? [thinkingChange("high"), assistant("gpt-old")];
   let thinkingLevel = "high";
   const ctx = {
     mode: options?.mode ?? "tui", model: oldModel,
     getContextUsage: () => options?.contextUsage === undefined
       ? { tokens: 100_000, contextWindow: 200_000, percent: 50 } : options.contextUsage,
-    sessionManager: { getBranch: () => branch },
+    sessionManager: { getBranch: () => { branchReads++; return branch; } },
     ui: {
       theme: { fg: (color: string, text: string) => `<${color}>${text}</${color}>` },
       setStatus(key: string, value: string | undefined) {
@@ -101,6 +102,7 @@ function createHarness(t: TestContext, options?: {
   });
   return {
     pi, ctx, statuses, busEvents, branch, fire,
+    branchReads: () => branchReads,
     async select(model = newModel) {
       const previousModel = ctx.model;
       ctx.model = model;
@@ -183,7 +185,7 @@ test("preserves switch warning through errors, aborts, and responses on other la
 });
 
 test("warns at the thirty-minute default without another user action and clears on fresh success", async (t) => {
-  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: 1_000_000 });
+  t.mock.timers.enable({ apis: ["Date", "setInterval", "setTimeout"], now: 1_000_000 });
   const h = createHarness(t);
   await h.fire("session_start");
   t.mock.timers.tick(1_799_000);
@@ -195,7 +197,7 @@ test("warns at the thirty-minute default without another user action and clears 
 });
 
 test("counts long streaming time from request start, not response completion", async (t) => {
-  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: 1_000_000 });
+  t.mock.timers.enable({ apis: ["Date", "setInterval", "setTimeout"], now: 1_000_000 });
   const h = createHarness(t, { branch: [] });
   await h.fire("session_start");
   t.mock.timers.tick(1_801_000);
@@ -204,11 +206,12 @@ test("counts long streaming time from request start, not response completion", a
 });
 
 test("recognizes successful background warming without a message event", async (t) => {
-  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: 1_000_000 });
+  t.mock.timers.enable({ apis: ["Date", "setInterval", "setTimeout"], now: 1_000_000 });
   const h = createHarness(t);
   await h.fire("session_start");
   t.mock.timers.tick(1_800_000);
   assert.equal(h.statuses.at(-1), warning);
+  await h.fire("cache_warming_decision", { action: "warm" });
   h.branch.push(warmed(oldModel.id));
   h.branch.push({ ...baseEntry("custom"), customType: "unrelated", data: {} } as SessionEntry);
   t.mock.timers.tick(1_000);
@@ -218,17 +221,18 @@ test("recognizes successful background warming without a message event", async (
 });
 
 test("does not let warming another model hide the selected lane's age", async (t) => {
-  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: 1_000_000 });
+  t.mock.timers.enable({ apis: ["Date", "setInterval", "setTimeout"], now: 1_000_000 });
   const h = createHarness(t);
   await h.fire("session_start");
   t.mock.timers.tick(1_800_000);
+  await h.fire("cache_warming_decision", { action: "warm" });
   h.branch.push(warmed(newModel.id));
   t.mock.timers.tick(1_000);
   assert.equal(h.statuses.at(-1), warning);
 });
 
 test("restores warming history and clears state on a new branch or compaction", async (t) => {
-  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: 1_000_000 });
+  t.mock.timers.enable({ apis: ["Date", "setInterval", "setTimeout"], now: 1_000_000 });
   const h = createHarness(t, { branch: [thinkingChange("high"), assistant(oldModel.id, 25_000, Date.now() - 1_801_000), warmed(oldModel.id)] });
   await h.fire("session_start");
   assert.equal(h.statuses.at(-1), undefined);
@@ -298,4 +302,51 @@ test("does not publish a warning outside the TUI", async (t) => {
   await h.select();
   await settle();
   assert.equal(h.statuses.at(-1), undefined);
+});
+
+test("does no idle work between turns: one wake at the threshold, then nothing", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setInterval", "setTimeout"], now: 1_000_000 });
+  const h = createHarness(t);
+  await h.fire("session_start");
+  const reads = h.branchReads();
+  const statusCount = h.statuses.length;
+  for (let i = 0; i < 1_799; i++) t.mock.timers.tick(1_000);
+  assert.equal(h.branchReads(), reads, "no branch scans while counting down");
+  assert.equal(h.statuses.length, statusCount, "no status writes while counting down");
+  t.mock.timers.tick(1_000);
+  assert.equal(h.statuses.at(-1), warning);
+  const staleReads = h.branchReads();
+  for (let i = 0; i < 3_600; i++) t.mock.timers.tick(1_000);
+  assert.equal(h.branchReads(), staleReads, "stale: no polling until something changes");
+});
+
+test("watches for a warm entry for one minute after a warming decision, then stops", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setInterval", "setTimeout"], now: 1_000_000 });
+  const h = createHarness(t);
+  await h.fire("session_start");
+  await h.fire("cache_warming_decision", { action: "stop" });
+  t.mock.timers.tick(5_000);
+  const before = h.branchReads();
+  await h.fire("cache_warming_decision", { action: "warm" });
+  for (let i = 0; i < 60; i++) t.mock.timers.tick(1_000);
+  const during = h.branchReads() - before;
+  assert.ok(during > 0 && during <= 60, `scanned ${during} times while the warm was pending`);
+  const after = h.branchReads();
+  for (let i = 0; i < 600; i++) t.mock.timers.tick(1_000);
+  assert.equal(h.branchReads(), after, "watch ended after the window");
+});
+
+test("a background warm pushes the stale deadline out", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setInterval", "setTimeout"], now: 1_000_000 });
+  const h = createHarness(t);
+  await h.fire("session_start");
+  t.mock.timers.tick(1_000_000);
+  await h.fire("cache_warming_decision", { action: "warm" });
+  h.branch.push(warmed(oldModel.id));
+  t.mock.timers.tick(1_000);
+  // The old deadline (1 800 s after start) passes without a warning.
+  for (let i = 0; i < 900; i++) t.mock.timers.tick(1_000);
+  assert.equal(h.statuses.at(-1), undefined);
+  for (let i = 0; i < 900; i++) t.mock.timers.tick(1_000);
+  assert.equal(h.statuses.at(-1), warning);
 });
