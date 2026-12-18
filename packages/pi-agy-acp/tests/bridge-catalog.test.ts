@@ -5,6 +5,7 @@ import {
 	bridgedPiTools,
 	codemodeCatalog,
 	formatBridgeToolInfo,
+	normalizeBridgeToolInfoNames,
 	parseBridgeCallRequest,
 	partitionBridgeTools,
 	serializeToolSchema,
@@ -139,8 +140,14 @@ describe("hybrid partition and proxy helpers", () => {
 		}));
 
 		expect(formatBridgeToolInfo(tools, []).isError).toBe(true);
-		expect(formatBridgeToolInfo(tools, "ext_tool_0").isError).toBe(true);
+		expect(formatBridgeToolInfo(tools, "").isError).toBe(true);
+		expect(formatBridgeToolInfo(tools, 42).isError).toBe(true);
+		expect(formatBridgeToolInfo(tools, {}).isError).toBe(true);
 		expect(formatBridgeToolInfo(tools, ["missing_a", "missing_b"]).isError).toBe(true);
+
+		const singleString = formatBridgeToolInfo(tools, "ext_tool_0");
+		expect(singleString.isError).toBe(false);
+		expect(singleString.content[0].text).toContain("### ext_tool_0");
 
 		const wildcard = formatBridgeToolInfo(tools, ["*"]);
 		expect(wildcard.isError).toBe(false);
@@ -215,8 +222,12 @@ describe("codemode catalog mode", () => {
 		const { direct, proxied } = partitionBridgeTools(authorized);
 		expect(direct.map((t) => t.name)).toEqual(["codemode"]);
 		expect(proxied.map((t) => t.name)).toEqual(["web_search", "mcp:files"]);
-		// bridge_tool_info lists only the proxied tools, never codemode.
-		expect(bridgeToolInfoDef(proxied).description).not.toContain("codemode");
+		// bridge_tool_info lists only the proxied tools, never codemode, and notes that codemode is direct.
+		const infoDesc = bridgeToolInfoDef(proxied).description;
+		const listedSegment = infoDesc.slice(infoDesc.indexOf("Available extension tools"));
+		expect(listedSegment).not.toContain("codemode");
+		expect(infoDesc).toContain('Pass { names: ["tool_name"] }');
+		expect(infoDesc).toContain("codemode is already a direct top-level pi-bridge tool and is not listed here");
 		// A direct tools/call by name passes the same authorization guard.
 		expect(authorized.some((t) => t.name === "codemode")).toBe(true);
 	});
@@ -356,5 +367,217 @@ describe("pi 1.x builtin MCP and tool_search admission (issue #34)", () => {
 		expect(names(bridgedPiTools(legacy, legacyActive, "all", new Set()))).toEqual(["git_commit"]);
 		expect(names(bridgedPiTools(legacy, legacyActive, "all", new Set(), { includeBuiltins: true }))).toEqual(["git_commit", "read"]);
 		expect(names(bridgedPiTools(legacy, legacyActive, "mcp", new Set()))).toEqual([]);
+	});
+});
+
+describe("bridge ergonomics: explicit descriptions and forgiving request normalization", () => {
+	const proxied = [
+		{
+			name: "plannotator_inbox",
+			description: "Read or write Plannotator Inbox threads",
+			parameters: { type: "object", properties: { action: { type: "string" } }, required: ["action"] },
+		},
+		{
+			name: "web_search",
+			description: "Search the web",
+			parameters: { type: "object", properties: { query: { type: "string" } } },
+		},
+	];
+	const directWithCodemode = [{ name: "codemode", description: "Run JS scripts" }];
+
+	it("tightens bridge_tool_info and bridge_call_tool descriptions with exact call shapes", () => {
+		const infoDef = bridgeToolInfoDef(proxied);
+		expect(infoDef.description).toContain('Pass { names: ["tool_name"] }');
+		expect(infoDef.description).toContain("codemode is already a direct top-level pi-bridge tool and is not listed here");
+
+		const callDef = bridgeCallToolDef();
+		expect(callDef.description).toContain('pass { name: "tool_name", arguments_json: "{...}" } (JSON-stringified object');
+	});
+
+	it("normalizes bridge_tool_info names from canonical arrays, strings, and name/toolName aliases", () => {
+		expect(normalizeBridgeToolInfoNames(["plannotator_inbox"])).toEqual(["plannotator_inbox"]);
+		expect(normalizeBridgeToolInfoNames("plannotator_inbox")).toEqual(["plannotator_inbox"]);
+		expect(normalizeBridgeToolInfoNames({ names: ["plannotator_inbox"] })).toEqual(["plannotator_inbox"]);
+		expect(normalizeBridgeToolInfoNames({ names: "plannotator_inbox" })).toEqual(["plannotator_inbox"]);
+		expect(normalizeBridgeToolInfoNames({ name: "plannotator_inbox" })).toEqual(["plannotator_inbox"]);
+		expect(normalizeBridgeToolInfoNames({ toolName: "plannotator_inbox" })).toEqual(["plannotator_inbox"]);
+		expect(normalizeBridgeToolInfoNames({ names: [], name: "plannotator_inbox" })).toEqual(["plannotator_inbox"]);
+		expect(normalizeBridgeToolInfoNames({ names: [], toolName: "plannotator_inbox" })).toEqual(["plannotator_inbox"]);
+		expect(normalizeBridgeToolInfoNames({ names: ["  web_search  "], name: "plannotator_inbox" })).toEqual(["web_search"]);
+		expect(normalizeBridgeToolInfoNames({ name: "  web_search  ", toolName: "plannotator_inbox" })).toEqual(["web_search"]);
+		expect(normalizeBridgeToolInfoNames({ name: "   ", toolName: "plannotator_inbox" })).toEqual(["plannotator_inbox"]);
+
+		// Reject empty or non-string alias inputs cleanly.
+		expect(normalizeBridgeToolInfoNames([])).toEqual([]);
+		expect(normalizeBridgeToolInfoNames("")).toEqual([]);
+		expect(normalizeBridgeToolInfoNames("   ")).toEqual([]);
+		expect(normalizeBridgeToolInfoNames({})).toEqual([]);
+		expect(normalizeBridgeToolInfoNames({ names: [] })).toEqual([]);
+		expect(normalizeBridgeToolInfoNames({ name: ["plannotator_inbox"] })).toEqual([]);
+		expect(normalizeBridgeToolInfoNames({ toolName: 123 })).toEqual([]);
+		expect(normalizeBridgeToolInfoNames(null)).toEqual([]);
+		expect(normalizeBridgeToolInfoNames(undefined)).toEqual([]);
+		expect(normalizeBridgeToolInfoNames(new Date())).toEqual([]);
+
+		for (const input of [
+			{ names: ["plannotator_inbox"] },
+			{ names: "plannotator_inbox" },
+			{ name: "plannotator_inbox" },
+			{ toolName: "plannotator_inbox" },
+			{ names: [], toolName: "plannotator_inbox" },
+		]) {
+			const res = formatBridgeToolInfo(proxied, input);
+			expect(res.isError).toBe(false);
+			expect(res.content[0].text).toContain("### plannotator_inbox");
+			expect(res.content[0].text).toContain('"action"');
+		}
+
+		// Wildcard works via normalized shapes too, listing only authorized proxied tools.
+		for (const wildcardInput of [{ names: "*" }, { name: "*" }, { toolName: "*" }]) {
+			const res = formatBridgeToolInfo(proxied, wildcardInput);
+			expect(res.isError).toBe(false);
+			expect(res.content[0].text).toContain("Available extension tools (2): plannotator_inbox, web_search");
+		}
+	});
+
+	it("preserves strict allowlist on normalized bridge_tool_info requests", () => {
+		for (const badInput of [
+			{ name: "bridge_call_tool" },
+			{ toolName: "AskAntigravity" },
+			{ toolName: "disabled_tool" },
+			{ names: "secret_tool" },
+		]) {
+			const res = formatBridgeToolInfo(proxied, badInput, { directTools: directWithCodemode });
+			expect(res.isError).toBe(true);
+			expect(res.content[0].text).toContain("Unknown or inactive tools:");
+		}
+	});
+
+	it("returns a helpful direct-tool hint when codemode is requested in bridge_tool_info", () => {
+		// Default (without directTools) gives a direct top-level hint for codemode.
+		const bare = formatBridgeToolInfo(proxied, ["codemode"]);
+		expect(bare.isError).toBe(false);
+		expect(bare.content[0].text).toContain("codemode");
+		expect(bare.content[0].text).toContain("top-level pi-bridge MCP tool");
+		expect(bare.content[0].text).not.toContain("Unknown or inactive tools");
+
+		// Alias input { toolName: "codemode" } with live directTools containing codemode.
+		const activeDirect = formatBridgeToolInfo(proxied, { toolName: "codemode" }, { directTools: directWithCodemode });
+		expect(activeDirect.isError).toBe(false);
+		expect(activeDirect.content[0].text).toContain('Call "codemode" directly');
+
+		// Mixed request returns both proxied schema and codemode hint.
+		const mixed = formatBridgeToolInfo(proxied, ["codemode", "web_search"], { directTools: directWithCodemode });
+		expect(mixed.isError).toBe(false);
+		expect(mixed.content[0].text).toContain('Call "codemode" directly');
+		expect(mixed.content[0].text).toContain("### web_search");
+
+		// When directTools is explicitly provided and codemode is NOT active, preserve strict inactive error.
+		const inactiveCodemode = formatBridgeToolInfo(proxied, ["codemode"], { directTools: [] });
+		expect(inactiveCodemode.isError).toBe(true);
+		expect(inactiveCodemode.content[0].text).toContain("Unknown or inactive tools: codemode");
+	});
+
+	it("accepts arguments and args aliases in parseBridgeCallRequest while preserving strict validation and authorization", () => {
+		// Normalized plain objects via `arguments` and `args`.
+		expect(
+			parseBridgeCallRequest({ name: "plannotator_inbox", arguments: { action: "read_thread" } }, proxied),
+		).toEqual({
+			ok: true,
+			name: "plannotator_inbox",
+			args: { action: "read_thread" },
+		});
+		expect(
+			parseBridgeCallRequest({ name: "plannotator_inbox", args: { action: "read_thread" } }, proxied),
+		).toEqual({
+			ok: true,
+			name: "plannotator_inbox",
+			args: { action: "read_thread" },
+		});
+
+		// Normalized JSON strings via `arguments` and `args`.
+		expect(
+			parseBridgeCallRequest({ name: "plannotator_inbox", arguments: '{"action":"read_thread"}' }, proxied),
+		).toEqual({
+			ok: true,
+			name: "plannotator_inbox",
+			args: { action: "read_thread" },
+		});
+		expect(
+			parseBridgeCallRequest({ name: "plannotator_inbox", args: '{"action":"read_thread"}' }, proxied),
+		).toEqual({
+			ok: true,
+			name: "plannotator_inbox",
+			args: { action: "read_thread" },
+		});
+
+		// Empty / null aliases yield empty object.
+		expect(parseBridgeCallRequest({ name: "plannotator_inbox", arguments: null }, proxied)).toEqual({
+			ok: true,
+			name: "plannotator_inbox",
+			args: {},
+		});
+		expect(parseBridgeCallRequest({ name: "plannotator_inbox", args: "" }, proxied)).toEqual({
+			ok: true,
+			name: "plannotator_inbox",
+			args: {},
+		});
+
+		// Precedence: canonical arguments_json wins over arguments/args (and invalid arguments_json is not bypassed).
+		expect(
+			parseBridgeCallRequest(
+				{ name: "plannotator_inbox", arguments_json: '{"action":"from_json"}', arguments: { action: "from_obj" } },
+				proxied,
+			),
+		).toEqual({
+			ok: true,
+			name: "plannotator_inbox",
+			args: { action: "from_json" },
+		});
+		expect(
+			parseBridgeCallRequest(
+				{ name: "plannotator_inbox", arguments_json: "{bad", arguments: { action: "from_obj" } },
+				proxied,
+			).ok,
+		).toBe(false);
+		expect(
+			parseBridgeCallRequest(
+				{ name: "plannotator_inbox", arguments: { action: "from_arguments" }, args: { action: "from_args" } },
+				proxied,
+			),
+		).toEqual({
+			ok: true,
+			name: "plannotator_inbox",
+			args: { action: "from_arguments" },
+		});
+
+		// Strict object-only validation applies identically to arguments and args.
+		for (const badPayload of [
+			{ name: "plannotator_inbox", arguments: [1, 2] },
+			{ name: "plannotator_inbox", arguments: "[1,2]" },
+			{ name: "plannotator_inbox", arguments: "null" },
+			{ name: "plannotator_inbox", arguments: 42 },
+			{ name: "plannotator_inbox", arguments: "{bad" },
+			{ name: "plannotator_inbox", arguments: new Date() },
+			{ name: "plannotator_inbox", arguments_json: new Date() },
+			{ name: "plannotator_inbox", args: [1] },
+			{ name: "plannotator_inbox", args: '"str"' },
+			{ name: "plannotator_inbox", args: true },
+			{ name: "plannotator_inbox", args: "{bad" },
+		]) {
+			expect(parseBridgeCallRequest(badPayload, proxied).ok).toBe(false);
+		}
+
+		// Strict authorization & internal-tool smuggling guard still apply with normalized args.
+		for (const forbidden of [
+			{ name: "bridge_call_tool", arguments: { name: "web_search" } },
+			{ name: "bridge_tool_info", args: { names: ["*"] } },
+			{ name: "AskAntigravity", arguments: {} },
+			{ name: "agy", arguments: {} },
+			{ name: "exec_command", arguments: { cmd: "ls" } },
+			{ name: "", arguments: {} },
+		]) {
+			expect(parseBridgeCallRequest(forbidden, proxied).ok).toBe(false);
+		}
 	});
 });

@@ -128,6 +128,43 @@ export function codemodeCatalog<T extends BridgeToolInfo>(
 	return { direct, proxied };
 }
 
+/** True for plain JSON-like object maps (excludes null, arrays, and class instances). */
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+	if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+	const proto = Object.getPrototypeOf(value);
+	return proto === Object.prototype || proto === null;
+}
+
+/** Normalize bridge_tool_info input into a list of trimmed non-empty tool names.
+ *  Accepts a canonical string array, a single string, or a raw MCP args object
+ *  (`{ names?, name?, toolName? }`) where missing/empty `names` falls back to
+ *  string `name` or `toolName`, and string `names` normalizes to `[names]`. */
+export function normalizeBridgeToolInfoNames(raw: unknown): string[] {
+	const fromValue = (value: unknown): string[] => {
+		if (Array.isArray(value)) {
+			return value.filter((n): n is string => typeof n === "string" && n.trim().length > 0).map((n) => n.trim());
+		}
+		if (typeof value === "string") {
+			const trimmed = value.trim();
+			return trimmed.length > 0 ? [trimmed] : [];
+		}
+		return [];
+	};
+	if (Array.isArray(raw) || typeof raw === "string") return fromValue(raw);
+	if (isPlainObject(raw)) {
+		const fromNames = fromValue(raw.names);
+		if (fromNames.length > 0) return fromNames;
+		const fallback =
+			typeof raw.name === "string" && raw.name.trim().length > 0
+				? raw.name.trim()
+				: typeof raw.toolName === "string" && raw.toolName.trim().length > 0
+					? raw.toolName.trim()
+					: "";
+		return fallback ? [fallback] : [];
+	}
+	return [];
+}
+
 /** Build the bridge_tool_info MCP tool definition listing proxied extension tool names. */
 export function bridgeToolInfoDef(proxied: readonly BridgeToolInfo[]): {
 	name: string;
@@ -147,14 +184,14 @@ export function bridgeToolInfoDef(proxied: readonly BridgeToolInfo[]): {
 	const suffix = remainder > 0 ? `, ... (+${remainder} more; pass names: ["*"] to list all)` : "";
 	return {
 		name: TOOL_INFO_TOOL_NAME,
-		description: `Inspect description and parameter schema for extension Pi tools before calling them via ${CALL_TOOL_NAME}. Pass ["*"] to list all names. Available extension tools (${cleaned.length}): ${namesText}${suffix}`,
+		description: `Inspect description and parameter schema for extension Pi tools before calling them via ${CALL_TOOL_NAME}. Pass { names: ["tool_name"] } (or { names: ["*"] } to list all). Note: ${CODEMODE_TOOL_NAME} is already a direct top-level pi-bridge tool and is not listed here. Available extension tools (${cleaned.length}): ${namesText}${suffix}`,
 		inputSchema: {
 			type: "object",
 			properties: {
 				names: {
 					type: "array",
 					items: { type: "string" },
-					description: 'Exact Pi tool names to inspect (or ["*"] to list all available extension tools).',
+					description: 'Exact Pi tool names to inspect, e.g. ["web_search"] (or ["*"] to list all available extension tools).',
 				},
 			},
 			required: ["names"],
@@ -166,14 +203,14 @@ export function bridgeToolInfoDef(proxied: readonly BridgeToolInfo[]): {
 export function bridgeCallToolDef(): { name: string; description: string; inputSchema: object } {
 	return {
 		name: CALL_TOOL_NAME,
-		description: `Invoke an extension Pi tool listed in ${TOOL_INFO_TOOL_NAME}. Inspect its schema with ${TOOL_INFO_TOOL_NAME} first, then pass its exact name and a stringified JSON object in arguments_json.`,
+		description: `Invoke an extension Pi tool listed in ${TOOL_INFO_TOOL_NAME}. Inspect its schema with ${TOOL_INFO_TOOL_NAME} first, then pass { name: "tool_name", arguments_json: "{...}" } (JSON-stringified object; omit or "{}" if none).`,
 		inputSchema: {
 			type: "object",
 			properties: {
-				name: { type: "string", description: "Exact Pi tool name to invoke." },
+				name: { type: "string", description: 'Exact Pi tool name to invoke (e.g. "web_search").' },
 				arguments_json: {
 					type: "string",
-					description: "Stringified JSON object of tool arguments (omit or '{}' if none).",
+					description: 'JSON-stringified object of tool arguments, e.g. \'{"query":"..."}\' (omit or "{}" if none).',
 				},
 			},
 			required: ["name"],
@@ -185,12 +222,14 @@ export function bridgeCallToolDef(): { name: string; description: string; inputS
 export function formatBridgeToolInfo(
 	authorized: readonly BridgeToolInfo[],
 	rawNames: unknown,
+	opts?: { directTools?: readonly BridgeToolInfo[] },
 ): { content: Array<{ type: "text"; text: string }>; isError: boolean } {
-	const names = Array.isArray(rawNames)
-		? rawNames.filter((n): n is string => typeof n === "string" && n.trim().length > 0).map((n) => n.trim())
-		: [];
+	const names = normalizeBridgeToolInfoNames(rawNames);
 	if (names.length === 0) {
-		return { content: [{ type: "text", text: "Error: names must be a non-empty array of tool names" }], isError: true };
+		return {
+			content: [{ type: "text", text: 'Error: names must be a non-empty array of tool names, e.g. { names: ["tool_name"] }' }],
+			isError: true,
+		};
 	}
 	if (names.includes("*")) {
 		const list = authorized.map((t) => t.name).join(", ") || "(none)";
@@ -201,17 +240,30 @@ export function formatBridgeToolInfo(
 	}
 	const capped = names.slice(0, MAX_INFO_TOOLS_PER_CALL);
 	const byName = new Map(authorized.map((t) => [t.name, t]));
+	const directByName = opts?.directTools ? new Map(opts.directTools.map((t) => [t.name, t])) : null;
 	const sections: string[] = [];
 	const missing: string[] = [];
 	for (const name of capped) {
 		const tool = byName.get(name);
-		if (!tool) {
-			missing.push(name);
+		if (tool) {
+			sections.push(
+				`### ${tool.name}\n${tool.description ?? tool.name}\n\nParameters schema:\n${JSON.stringify(serializeToolSchema(tool.parameters), null, 2)}`,
+			);
 			continue;
 		}
-		sections.push(
-			`### ${tool.name}\n${tool.description ?? tool.name}\n\nParameters schema:\n${JSON.stringify(serializeToolSchema(tool.parameters), null, 2)}`,
-		);
+		if (directByName?.has(name)) {
+			sections.push(
+				`Hint: "${name}" is already exposed directly as a top-level pi-bridge MCP tool and is not listed in ${TOOL_INFO_TOOL_NAME}. Call "${name}" directly instead of using ${CALL_TOOL_NAME}.`,
+			);
+			continue;
+		}
+		if (!directByName && name === CODEMODE_TOOL_NAME) {
+			sections.push(
+				`Hint: "${CODEMODE_TOOL_NAME}" is already exposed directly as a top-level pi-bridge MCP tool (when active) and is not listed in ${TOOL_INFO_TOOL_NAME}. Call "${CODEMODE_TOOL_NAME}" directly instead of using ${CALL_TOOL_NAME}.`,
+			);
+			continue;
+		}
+		missing.push(name);
 	}
 	if (missing.length > 0) sections.push(`Unknown or inactive tools: ${missing.join(", ")}`);
 	if (names.length > MAX_INFO_TOOLS_PER_CALL) {
@@ -233,23 +285,30 @@ export function parseBridgeCallRequest(
 	if (BRIDGE_INTERNAL_TOOLS.has(name) || !authorized.some((t) => t.name === name)) {
 		return { ok: false, error: `Pi tool ${name} is not active or not exposed to Antigravity` };
 	}
-	const rawJson = raw.arguments_json;
-	if (rawJson === undefined || rawJson === null || rawJson === "") {
+	const [field, rawArgs]: [string, unknown] =
+		raw.arguments_json !== undefined
+			? ["arguments_json", raw.arguments_json]
+			: raw.arguments !== undefined
+				? ["arguments", raw.arguments]
+				: raw.args !== undefined
+					? ["args", raw.args]
+					: ["arguments_json", undefined];
+	if (rawArgs === undefined || rawArgs === null || rawArgs === "") {
 		return { ok: true, name, args: {} };
 	}
-	if (typeof rawJson === "object" && !Array.isArray(rawJson)) {
-		return { ok: true, name, args: rawJson as Record<string, unknown> };
+	if (isPlainObject(rawArgs)) {
+		return { ok: true, name, args: rawArgs };
 	}
-	if (typeof rawJson !== "string") {
-		return { ok: false, error: "Error: arguments_json must be a stringified JSON object" };
+	if (typeof rawArgs !== "string") {
+		return { ok: false, error: `Error: ${field} must be a JSON object or stringified JSON object` };
 	}
 	try {
-		const parsed = JSON.parse(rawJson) as unknown;
-		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-			return { ok: false, error: "Error: arguments_json must decode to a JSON object" };
+		const parsed = JSON.parse(rawArgs) as unknown;
+		if (!isPlainObject(parsed)) {
+			return { ok: false, error: `Error: ${field} must decode to a JSON object` };
 		}
-		return { ok: true, name, args: parsed as Record<string, unknown> };
+		return { ok: true, name, args: parsed };
 	} catch (err) {
-		return { ok: false, error: `Error: invalid arguments_json (${err instanceof Error ? err.message : String(err)})` };
+		return { ok: false, error: `Error: invalid ${field} (${err instanceof Error ? err.message : String(err)})` };
 	}
 }

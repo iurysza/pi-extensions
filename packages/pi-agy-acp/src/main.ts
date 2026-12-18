@@ -956,8 +956,13 @@ sweepStaleBridgeDirs();
 				return answerPoll(roundTrips, wanted, signal, mcpLog);
 			}
 			if (name === TOOL_INFO_TOOL_NAME) {
-				const { proxied } = partitionBridgeTools(getBridgeTools());
-				return Promise.resolve(formatBridgeToolInfo(proxied, args.names));
+				const mode = loadConfig().bridgeTools;
+				const authorized = getBridgeTools();
+				const cm = mode === "codemode" ? codemodeCatalog(authorized) : null;
+				const { direct, proxied } = partitionBridgeTools(authorized);
+				const proxiedForInfo = cm ? cm.proxied : proxied;
+				const directForInfo = cm ? cm.direct : direct;
+				return Promise.resolve(formatBridgeToolInfo(proxiedForInfo, args, { directTools: directForInfo }));
 			}
 			const dispatchPiTool = (targetName: string, targetArgs: Record<string, unknown>) =>
 				roundTrips.onToolCall(callId, targetName, targetArgs, signal).then((r) => {

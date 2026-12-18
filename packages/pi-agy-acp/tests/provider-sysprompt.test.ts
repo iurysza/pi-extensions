@@ -406,6 +406,17 @@ test("codemodeDirect note mentions native tools, Promise.all batching, and safet
 	assert.match(CODEMODE_DIRECT_NOTE, /Promise\.all/);
 	assert.match(CODEMODE_DIRECT_NOTE, /safety check/i);
 	assert.match(CODEMODE_DIRECT_NOTE, /search_sessions/);
+	assert.match(CODEMODE_DIRECT_NOTE, /not via bridge_tool_info/i);
+});
+
+test("runtime notes show exact bridge_tool_info / bridge_call_tool call shapes and note direct codemode", () => {
+	assert.ok(NATIVE_TOOLS_NOTE.includes('bridge_tool_info({ names: ["tool_name"] })'));
+	assert.ok(NATIVE_TOOLS_NOTE.includes('bridge_call_tool({ name: "tool_name", arguments_json: "{...}" })'));
+	assert.match(NATIVE_TOOLS_NOTE, /codemode.*direct top-level pi-bridge tool/i);
+
+	assert.ok(TOOL_PRIORITY_NOTE.includes('bridge_tool_info({ names: ["tool_name"] })'));
+	assert.ok(TOOL_PRIORITY_NOTE.includes('bridge_call_tool({ name: "tool_name", arguments_json: "{...}" })'));
+	assert.match(TOOL_PRIORITY_NOTE, /codemode.*direct top-level pi-bridge tool/i);
 });
 
 test("factory gating: bridgeTools=all emits CODEMODE_DIRECT_NOTE iff codemode is active; bridgeTools=codemode keeps CODEMODE_NOTE", async () => {
