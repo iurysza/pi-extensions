@@ -213,6 +213,13 @@ test("home entries can be grouped twice without moving their actions", () => {
 	assert.throws(() => groupEntries(home, { key: "e", label: "Conflict", children: ["r"] }), /duplicate menu key e/);
 	assert.throws(() => groupEntries(home, { key: "b", label: "Bad", children: ["r", "r"] }), /duplicate menu key b/);
 
+	// Optional entries (e.g. "t" Writing style when --no-skills omits writing-style skills) are skipped cleanly.
+	const withMissing = groupEntries(home, { key: "o", label: "More", children: ["t", "r"] });
+	assert.deepEqual(withMissing.map((entry) => entry.type === "group" ? entry.group.key : entry.key), ["e", "c", "o"]);
+	assert.deepEqual(withMissing[2].group.items, [review]);
+	const allMissing = groupEntries(home, { key: "o", label: "More", children: ["t"] });
+	assert.equal(allMissing.length, 3);
+
 	const { overlay, selected } = createOverlay(nested);
 	overlay.handleInput("o");
 	overlay.handleInput("b");
