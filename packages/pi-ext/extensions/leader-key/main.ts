@@ -35,6 +35,7 @@ import { stashDraft } from "./stash-draft.js";
 import { saveLastResponse } from "../chat-to-md/index.js";
 import { entryKey, type ActionItem, type ActionGroup, type MenuEntry, type TopLevelEntry } from "./types.js";
 import { groupEntries, sectionEntries, type HomeSection } from "./layout.js";
+import { reloadLeadEntry } from "./reload-lead.js";
 import { buildSessionEntries } from "./session-actions.js";
 import { buildLabelEntries } from "./label-actions.js";
 import { collectCommandMenus } from "./contributions.js";
@@ -63,7 +64,7 @@ const HOME_FOOTER = ["o", "q"];
 // Build top-level entries
 // ─────────────────────────────────────────────────────────────────────────────
 
-function buildEntries(
+export function buildEntries(
 	pi: ExtensionAPI,
 	ctx: ExtensionContext,
 	openFavouriteModels: (ctx: ExtensionContext) => Promise<void>,
@@ -336,17 +337,8 @@ function buildEntries(
 		},
 	});
 
-	// ── New lead (spawn-lead skill) ─────────────────────────────────────
-	entries.push({
-		type: "action",
-		key: "n",
-		label: "New lead",
-		description: "worktree workspace + delegating lead",
-		action: (ctx) => {
-			ctx.ui.setEditorText("/spawn-lead ");
-			ctx.ui.notify("Type the lead name and task, then press Enter", "info");
-		},
-	});
+	// ── Reload lead (proj lead <slug> --reload) ─────────────────────────
+	entries.push(reloadLeadEntry(pi));
 
 	// ── Review / Annotate ───────────────────────────────────────────────
 	entries.push({
