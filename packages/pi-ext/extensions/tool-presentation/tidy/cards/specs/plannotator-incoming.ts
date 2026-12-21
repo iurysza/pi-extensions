@@ -508,7 +508,7 @@ export function plannotatorExpanded(m: PlannotatorIncoming): string[] {
 
 /** Plannotator's blue, with the icon of the `plannotator` tool card. */
 export const plannotatorIncomingSpec: CardSpec = {
-  icon: "󰏫",
+  icon: "󰍡",
   color: "\x1b[34m",
   label: "plannotator",
   headline: (a: CardArgs) => headline(a as PlannotatorIncoming),

@@ -12,7 +12,7 @@ const VERB: Record<string, string> = { annotate: "annotate", review: "review cod
 
 /** The `plannotator` tool: opens a browser review, or lists and closes the open ones. */
 const plannotator: CardSpec = {
-  icon: "󰏫", color: BLUE, label: "plannotator", failed: failedText, expanded: rawExpanded,
+  icon: "󰍡", color: BLUE, label: "plannotator", failed: failedText, expanded: rawExpanded,
   headline: (a) => VERB[a.action] ?? oneLine(a.action) ?? "plannotator",
   target: (a) => {
     if (a.action === "close") return a.session ?? "";
