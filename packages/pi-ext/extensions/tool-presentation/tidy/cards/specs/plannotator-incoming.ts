@@ -1,5 +1,6 @@
 import { DIM, RESET } from "../../render.js";
 import { basename, joinFacts, oneLine, type CardArgs, type CardSpec } from "../spec.js";
+import { agentLabel, agentName } from "../../../../shared/agent-names.js";
 import { parseIncomingHc } from "./herdr.js";
 
 /*
@@ -458,9 +459,13 @@ function detail(m: PlannotatorIncoming): string {
   return "";
 }
 
+// The sender's human readable name: the one its `<hc from>` carries, else the Herdr sidebar's, else its address.
+const viaName = (v: NonNullable<PlannotatorIncoming["via"]>): string =>
+  v.fromName && v.fromName !== v.fromAddress ? v.fromName : agentName(v.fromAddress) ?? v.fromAddress;
+
 function summary(m: PlannotatorIncoming): string {
   const a = m.answers[0];
-  const via = m.via ? `via ${m.via.fromName}` : "";
+  const via = m.via ? `via ${viaName(m.via)}` : "";
   if (m.kind === "inbox" && m.event === "reaction") return "go";
   if (m.kind === "inbox" && m.event === "handed away") return "stop work";
   if (a && !m.words.length) return joinFacts(clean(a.answer), a.note ? `note: ${clean(a.note)}` : "") || "answered";
@@ -493,7 +498,7 @@ export function plannotatorExpanded(m: PlannotatorIncoming): string[] {
     m.threadFacts,
     m.checklist ? `checklist ${m.checklist}` : "",
     m.remote ? "sent over tailnet" : "",
-    m.via ? `via @${m.via.fromName}${m.via.fromName !== m.via.fromAddress ? ` (${m.via.fromAddress})` : ""}` : "",
+    m.via ? `via ${agentLabel(m.via.fromAddress, m.via.fromName)}` : "",
   );
   const rows: string[] = [];
   if (facts) rows.push(`${DIM}${facts}${RESET}`);

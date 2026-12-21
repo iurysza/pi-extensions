@@ -13,12 +13,15 @@
 import { execFile } from "node:child_process";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Markdown } from "@earendil-works/pi-tui";
-import { alreadyNamed, BOLD, buildLabelMap, type LabelMap, mapKey, renderAgent, rewriteText, soleAddress } from "./core.ts";
+import { setAgentNames } from "../shared/agent-names.ts";
+import { alreadyNamed, BOLD, buildLabelMap, type HcDetail, type LabelMap, mapKey, needsDetail, renderAgent, rewriteText, soleAddress } from "./core.ts";
 
 const PATCHED = Symbol.for("pi-ext.agent-links");
 const WIDGET_KEY = "agent-links";
 export const REFRESH_MS = 10_000;
 const HC_TIMEOUT_MS = 3_000;
+// Upper bound on new `hc get` calls per refresh; the rest follow on later refreshes.
+const MAX_DETAILS = 16;
 
 type InlineToken = { type: string; text?: string; tokens?: InlineToken[]; [key: string]: unknown };
 type StyleContext = { applyText: (text: string) => string; stylePrefix: string } | undefined;
@@ -33,6 +36,7 @@ let labels: LabelMap = new Map();
 /** For tests and the refresher: the map render reads. */
 export function setLabels(next: LabelMap): void {
 	labels = next;
+	setAgentNames(next); // tidy cards read the same names
 }
 export function getLabels(): LabelMap {
 	return labels;
@@ -121,32 +125,64 @@ export function installMarkdownPatch(proto: unknown = Markdown.prototype): boole
 }
 
 export type RunHc = () => Promise<string>;
+/** `hc get <address> --json` output. */
+export type GetHc = (address: string) => Promise<string>;
 
-const runHcLs: RunHc = () =>
+// `hc` is found on PATH (no shell, no fixed install path). Missing, slow or odd output rejects, and
+// callers keep showing the bare address.
+const hc = (args: string[]): Promise<string> =>
 	new Promise((resolve, reject) => {
-		execFile("hc", ["ls", "--json"], { timeout: HC_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
+		execFile("hc", args, { timeout: HC_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
 			if (error) reject(error);
 			else resolve(stdout);
 		});
 	});
+const runHcLs: RunHc = () => hc(["ls", "--json"]);
+const runHcGet: GetHc = (address) => hc(["get", address, "--json"]);
 
-/** Async, throttled, single-flight `hc ls` refresher. `onChange` runs when the label map changes. */
+/**
+ * Async, throttled, single-flight `hc ls` refresher. `onChange` runs when the label map changes.
+ * The few terminals `needsDetail` names also get one `hc get` each (sub-agents' `project.title`,
+ * creation time for shared tabs), cached per address so a steady fleet costs no extra calls.
+ * With a custom `run` and no `get`, details are skipped (tests never reach the real hc).
+ */
 export function createRefresher(options: {
 	run?: RunHc;
+	get?: GetHc;
 	now?: () => number;
 	minIntervalMs?: number;
 	onChange?: () => void;
 }) {
 	const run = options.run ?? runHcLs;
+	const get = options.get ?? (options.run ? undefined : runHcGet);
 	const now = options.now ?? Date.now;
 	const minInterval = options.minIntervalMs ?? REFRESH_MS;
 	let lastStart = Number.NEGATIVE_INFINITY;
 	let inFlight: Promise<boolean> | undefined;
 	let key = mapKey(labels);
+	const details = new Map<string, HcDetail>();
+
+	async function fetchDetails(addresses: string[]): Promise<void> {
+		if (!get) return;
+		const wanted = new Set(addresses);
+		for (const a of details.keys()) if (!wanted.has(a)) details.delete(a);
+		const missing = addresses.filter((a) => !details.has(a)).slice(0, MAX_DETAILS);
+		await Promise.all(missing.map(async (address) => {
+			try {
+				const raw = JSON.parse(await get(address)) as HcDetail & { terminal?: HcDetail };
+				const row = raw?.terminal ?? raw;
+				details.set(address, { labels: row?.labels ?? null, created_ms: row?.created_ms });
+			} catch {
+				// Not cached: retried next refresh. The map falls back to what hc ls gives.
+			}
+		}));
+	}
 
 	async function load(): Promise<boolean> {
 		try {
-			const next = buildLabelMap(JSON.parse(await run()));
+			const json = JSON.parse(await run());
+			await fetchDetails(needsDetail(json));
+			const next = buildLabelMap(json, details);
 			const nextKey = mapKey(next);
 			if (nextKey === key) return false;
 			key = nextKey;
@@ -174,11 +210,12 @@ export function createRefresher(options: {
 
 type RenderableTui = { invalidate?: () => void; requestRender?: (force?: boolean) => void };
 
-export default function agentLinks(pi: ExtensionAPI, env: NodeJS.ProcessEnv = process.env, run?: RunHc) {
+export default function agentLinks(pi: ExtensionAPI, env: NodeJS.ProcessEnv = process.env, run?: RunHc, get?: GetHc) {
 	if (!env.HC_TERMINAL_ID) return;
 	let tui: RenderableTui | undefined;
 	const refresher = createRefresher({
 		run,
+		get,
 		onChange() {
 			// Markdown caches rendered lines and blocks; invalidate so earlier messages show the names.
 			try {

@@ -344,6 +344,19 @@ test("<hc>-wrapped feedback parses as Plannotator and names the relay", () => {
   assert.deepEqual(r.comments, [{ on: "line 12 (new)", comment: "rename this" }]);
 });
 
+test("a nameless <hc from> relay shows its human readable name, or its address", async () => {
+  const { setAgentNames } = await import("../../../extensions/shared/agent-names.js");
+  const bare = HC_FILE.replace(`from="t2aa Mentions"`, `from="t2aa"`);
+  assert.match(card(bare)[1], /· via t2aa$/);
+  setAgentNames(new Map([["t2aa", "Mentions Lead"]]));
+  try {
+    assert.match(card(bare)[1], /· via Mentions Lead$/);
+    assert.match(card(HC_FILE)[1], /· via Mentions$/); // the name the message carries wins
+  } finally {
+    setAgentNames(new Map());
+  }
+});
+
 type Fake = { text: string; children: any[]; clear(): void; addChild(c: any): void; rebuild(): void; setExpanded?(e: boolean): void };
 function fakeProto() {
   const proto: any = {

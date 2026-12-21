@@ -16,13 +16,34 @@
 
 ## Names
 
-1. The `name` label, when it is set.
-2. Otherwise the tab part of `where` with leading emoji removed (`👑 Project Layer Lead` becomes `Project Layer Lead`). This applies only to a top-level terminal that is the only unnamed top-level terminal in its tab. Sub-agents never take their tab's name.
-3. Otherwise no rewrite. This also applies when the name is a number, the address itself, or a program or shell name (`pi`, `zsh`, `env`).
+The **human readable name** of an agent is what the Herdr sidebar shows for it (herdr inbox `shared/name.js`), for example "Agent Infra Lead" for a Lead whose tab is `👑 Agent Infra Lead`. `buildLabelMap` follows that rule as far as `hc` data allows:
+
+1. A sub-agent (has `parent`): proj's `project.title` label, else its `name` label. Sub-agents never take their tab's name.
+2. A top-level terminal: its `name` label, else the tab part of `where` with leading emoji removed. The tab name goes to the only unnamed top-level terminal in that tab. If the tab holds one agent beside shells, the agent gets it. If several agents share the tab, the oldest one (`created_ms`) gets it, as in the sidebar.
+3. Otherwise no name. This also applies when the name is a number, the address itself, or a program or shell name (`pi`, `zsh`, `env`).
+
+`hc ls --json` has no labels or creation times. `needsDetail` names the few terminals that need them (sub-agents, agents sharing a tab), and the refresher runs `hc get <t> --json` once per such address, cached. If `hc get` fails, the map is what `hc ls` alone gives.
+
+Known gaps against the sidebar: Smart Rename pane names, `pi.session` labels and live window titles are not in `hc` output, so they are not used.
+
+## Shared with tool cards
+
+`setLabels` also writes the map to `extensions/shared/agent-names.ts`, a store on `globalThis` under `Symbol.for("pi-ext.agent-names")`. Extensions are bundled separately, so a plain module would not be shared. Tidy cards read it:
+
+| Surface | Before | After |
+| --- | --- | --- |
+| Incoming `<hc from="t2zw">` card | `from @t2zw` | `from @Agent Infra Lead (t2zw)` |
+| `hc send` / `hc put` cards | `@t2zw` | `@Agent Infra Lead (t2zw)` |
+| Other `hc` cards (`wait`, `read`, ...) | `wait t2zw` | `wait @Agent Infra Lead (t2zw)` |
+| Plannotator message relayed by `<hc from>` | `via t2zw` | `via Agent Infra Lead` (expanded: `via @Agent Infra Lead (t2zw)`) |
+| Pi subagent `steer`/`answer`/`get result` | `@0a1b2c3d` | `@auth-audit (0a1b2c3d)` |
+
+A name the message itself carries (`<hc from="t2zw Name">`, `hc send` JSON) wins over the map. With no name, cards show the address. Pi subagent launch names are recorded from the `Agent` tool's `tool_result` event and rebuilt from the session branch on `session_start` and `session_tree`; renders only read them.
 
 ## Cost and timing
 
 - Does nothing when `HC_TERMINAL_ID` is unset.
+- `hc` is found on `PATH`. Missing, slow or unexpected output keeps the last map, and cards fall back to the address.
 - `hc ls --json` runs asynchronously, with a 3 s timeout and one call in flight at a time:
   - forced on `session_start`
   - on `turn_start` and `message_start`, at most once every 10 s

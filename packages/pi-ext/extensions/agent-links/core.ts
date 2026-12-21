@@ -8,6 +8,7 @@ export type HcTerminal = {
 	name?: unknown;
 	parent?: unknown;
 	state?: unknown;
+	status?: unknown;
 	where?: unknown;
 };
 
@@ -48,31 +49,78 @@ function meaningful(label: string, address: string, agent: unknown): boolean {
 	return !PROGRAMS.has(lower);
 }
 
-/**
- * Builds the address -> name map from `hc ls --json` output.
- * Name label first. Otherwise the tab name, but only for a top-level terminal that is the only
- * unnamed top-level one in its tab: sub-agents never inherit their tab's name, and two terminals
- * sharing a tab would both get the same (wrong for one of them) name.
- */
-export function buildLabelMap(json: unknown): Map<string, string> {
-	const map = new Map<string, string>();
+/** What `hc get <t> --json` adds that `hc ls --json` lacks (only the fields we read). */
+export type HcDetail = { labels?: Record<string, unknown> | null; created_ms?: unknown };
+export type HcDetails = ReadonlyMap<string, HcDetail>;
+
+const isLive = (t: HcTerminal) => t && typeof t.address === "string" && (t.state === undefined || t.state === "live");
+const whereOf = (t: HcTerminal) => (typeof t.where === "string" ? t.where : "");
+const liveRows = (json: unknown): HcTerminal[] => {
 	const rows = (json as { terminals?: unknown } | null)?.terminals;
-	if (!Array.isArray(rows)) return map;
-	const live = (rows as HcTerminal[]).filter(
-		(t) => t && typeof t.address === "string" && (t.state === undefined || t.state === "live"),
-	);
-	const tabUsers = new Map<string, number>();
+	return Array.isArray(rows) ? (rows as HcTerminal[]).filter(isLive) : [];
+};
+// Top-level terminals with no name of their own, grouped by `where` ("Space / Tab").
+function unnamedByTab(live: HcTerminal[]): Map<string, HcTerminal[]> {
+	const tabs = new Map<string, HcTerminal[]>();
 	for (const t of live) {
 		if (t.parent || cleanLabel(t.name)) continue;
-		const where = typeof t.where === "string" ? t.where : "";
-		tabUsers.set(where, (tabUsers.get(where) ?? 0) + 1);
+		const group = tabs.get(whereOf(t)) ?? [];
+		group.push(t);
+		tabs.set(whereOf(t), group);
+	}
+	return tabs;
+}
+
+/**
+ * Addresses whose human readable name needs `hc get` labels to match the Herdr sidebar: sub-agents
+ * (proj's `project.title` label names them) and agents sharing an unnamed-pane tab (the oldest one
+ * owns the tab name). Usually a handful, so the refresher can fetch them without a call per terminal.
+ */
+export function needsDetail(json: unknown): string[] {
+	const live = liveRows(json);
+	const out = live.filter((t) => t.parent).map((t) => t.address as string);
+	for (const group of unnamedByTab(live).values()) {
+		const agents = group.filter((t) => t.status != null);
+		if (agents.length > 1) out.push(...agents.map((t) => t.address as string));
+	}
+	return out;
+}
+
+/**
+ * Builds the address -> human readable name map from `hc ls --json` output, following the Herdr
+ * sidebar rule (herdr inbox `shared/name.js`) as far as `hc` data allows:
+ * - a sub-agent: proj's `project.title` label (from `details`), else its name label; never its tab's name
+ * - a top-level terminal: its name label, else the tab part of `where` when it is the only unnamed
+ *   top-level terminal in that tab, or, with `details`, the oldest agent among several (it owns the tab name)
+ * `details` is optional: without it (hc get failed or not run yet) the map is what `hc ls` alone gives.
+ */
+export function buildLabelMap(json: unknown, details: HcDetails = new Map()): Map<string, string> {
+	const map = new Map<string, string>();
+	const live = liveRows(json);
+	const tabOwner = new Map<string, string>();
+	for (const [where, group] of unnamedByTab(live)) {
+		if (group.length === 1) {
+			tabOwner.set(where, group[0]!.address as string);
+			continue;
+		}
+		const agents = group.filter((t) => t.status != null);
+		if (agents.length === 1) {
+			tabOwner.set(where, agents[0]!.address as string); // shells beside one agent do not take the tab name
+			continue;
+		}
+		const created = (t: HcTerminal) => Number(details.get(t.address as string)?.created_ms);
+		// Only decide when every agent in the tab has a creation time; otherwise nobody gets the tab name.
+		if (agents.length > 1 && agents.every((t) => Number.isFinite(created(t)))) {
+			agents.sort((a, b) => created(a) - created(b));
+			tabOwner.set(where, agents[0]!.address as string);
+		}
 	}
 	for (const t of live) {
 		const address = t.address as string;
-		let label = cleanLabel(t.name);
-		if (!label && !t.parent && tabUsers.get(typeof t.where === "string" ? t.where : "") === 1) {
-			label = cleanLabel(tabOf(t.where));
-		}
+		let label = "";
+		if (t.parent) label = cleanLabel(details.get(address)?.labels?.["project.title"]);
+		if (!label) label = cleanLabel(t.name);
+		if (!label && !t.parent && tabOwner.get(whereOf(t)) === address) label = cleanLabel(tabOf(t.where));
 		if (meaningful(label, address, t.agent)) map.set(address, label);
 	}
 	return map;

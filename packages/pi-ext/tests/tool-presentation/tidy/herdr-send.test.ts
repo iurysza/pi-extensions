@@ -107,3 +107,59 @@ test("parseIncomingHc and herdrChatIncomingSpec render incoming <hc from=...> pi
   assert.ok(expanded.some((l) => l.includes("Reply once.")));
   assert.ok(!expanded.some((l) => l.includes("<hc from=")));
 });
+
+test("cards show the human readable name for a Herdr address, and the address when none is known", async () => {
+  const { setAgentNames, agentLabel } = await import("../../../extensions/shared/agent-names.js");
+  // Fixture names: the map agent-links builds from `hc`.
+  setAgentNames(new Map([["t2zw", "Agent Infra Lead"]]));
+  try {
+    // The screenshot case: `<hc from="t2zw">` carries no name.
+    const parsed = parseIncomingHc(`<hc from="t2zw">File feedback</hc>`);
+    const incoming = renderCard({ spec: herdrChatIncomingSpec, args: parsed!, result: {} }, { expanded: false }).map(stripAnsi);
+    assert.match(incoming[0], /herdr-chat from @Agent Infra Lead \(t2zw\)/);
+    // A name the message carries wins; an unknown address stays as it is.
+    assert.equal(agentLabel("t2zw", "Peer"), "@Peer (t2zw)");
+    assert.equal(agentLabel("t9"), "@t9");
+
+    const send = buildToolBlock("bash", { reasoning: "ping lead", command: `hc send t2zw "hi"` }, { content: [{ type: "text", text: "" }] }, { elapsedMs: 10, expanded: false }).map(stripAnsi);
+    assert.match(send[1], /@Agent Infra Lead \(t2zw\) → sent/);
+    const put = buildToolBlock("bash", { reasoning: "share", command: `hc put t2zw /tmp/a.png` }, { content: [{ type: "text", text: "" }] }, { elapsedMs: 10, expanded: false }).map(stripAnsi);
+    assert.match(put[1], /@Agent Infra Lead \(t2zw\) ← a\.png/);
+    const wait = buildToolBlock("bash", { reasoning: "wait", command: `hc wait t2zw` }, { content: [{ type: "text", text: "done" }] }, { elapsedMs: 10, expanded: false }).map(stripAnsi);
+    assert.match(wait[1], /wait @Agent Infra Lead \(t2zw\) → done/);
+    const waitUnknown = buildToolBlock("bash", { reasoning: "wait", command: `hc wait t9` }, { content: [{ type: "text", text: "done" }] }, { elapsedMs: 10, expanded: false }).map(stripAnsi);
+    assert.match(waitUnknown[1], /wait t9 → done/);
+
+  } finally {
+    setAgentNames(new Map());
+  }
+  // Outside Herdr the map is empty: everything shows the bare address.
+  const bare = renderCard({ spec: herdrChatIncomingSpec, args: parseIncomingHc(`<hc from="t2zw">x</hc>`)!, result: {} }, { expanded: false }).map(stripAnsi);
+  assert.match(bare[0], /herdr-chat from @t2zw/);
+});
+
+test("Pi subagent cards show the launch name plus short id", async () => {
+  const names = await import("../../../extensions/shared/agent-names.js");
+  const { subagentSpecs } = await import("../../../extensions/tool-presentation/tidy/cards/specs/subagents.js");
+  const id = "0a1b2c3d-1111-2222-3333-444455556666";
+  names.clearSubagents();
+  // Session restore: an Agent call and its result in the branch.
+  names.rememberSubagentsFrom([
+    { type: "message", message: { role: "assistant", content: [{ type: "toolCall", id: "c1", name: "Agent", arguments: { name: "auth-audit", subagent_type: "reviewer" } }] } },
+    { type: "message", message: { role: "toolResult", toolCallId: "c1", details: { agentId: id, status: "background" } } },
+  ]);
+  try {
+    assert.equal(subagentSpecs.Agent.target!({ name: "auth-audit", subagent_type: "reviewer" }, { details: { agentId: id } }), "@auth-audit");
+    assert.equal(subagentSpecs.Agent.summary!({ details: { agentId: id, status: "background" } }, {}), "background · 0a1b2c3d");
+    assert.equal(subagentSpecs.Agent.target!({ subagent_type: "reviewer" }, {}), "@reviewer");
+    assert.equal(subagentSpecs.steer_subagent.target!({ agent_id: id }, {}), "@auth-audit (0a1b2c3d)");
+    assert.equal(subagentSpecs.answer_subagent.target!({ agent_id: id }, {}), "@auth-audit (0a1b2c3d)");
+    assert.equal(subagentSpecs.get_subagent_result.target!({ agent_id: "ffffffff-1111-2222-3333-444455556666" }, {}), "@ffffffff");
+    // Addressed by handle: shown as written, no duplicate.
+    assert.equal(subagentSpecs.get_subagent_result.target!({ agent_id: "auth-audit" }, {}), "@auth-audit");
+    names.rememberSubagent("abcd1234-0000-0000-0000-000000000000", names.launchName({ subagent_type: "explore" }));
+    assert.equal(subagentSpecs.get_subagent_result.target!({ agent_id: "abcd1234-0000-0000-0000-000000000000" }, {}), "@explore (abcd1234)");
+  } finally {
+    names.clearSubagents();
+  }
+});

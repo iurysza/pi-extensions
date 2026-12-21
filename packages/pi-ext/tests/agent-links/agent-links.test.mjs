@@ -6,6 +6,7 @@ import {
 	alreadyNamed,
 	buildLabelMap,
 	cleanLabel,
+	needsDetail,
 	renderAgent,
 	rewriteText,
 	soleAddress,
@@ -18,6 +19,7 @@ import agentLinks, {
 	rewriteTokens,
 	setLabels,
 } from "../../extensions/agent-links/index.ts";
+import { agentName } from "../../extensions/shared/agent-names.ts";
 
 const strip = (s) => s.replace(/\x1b\[[0-9;]*m/g, "").replace(/\x1b\]8;;[^\x07]*\x07/g, "").trimEnd();
 const identity = (t) => t;
@@ -255,6 +257,48 @@ describe("rewriteTokens", () => {
 	});
 });
 
+describe("human readable names with hc get details (Herdr sidebar rule)", () => {
+	const SHARED = {
+		terminals: [
+			{ address: "t10", agent: "pi", status: "done", state: "live", where: "Space / 👑 Space Lead" },
+			{ address: "t11", agent: "pi", status: "idle", state: "live", where: "Space / 👑 Space Lead" },
+			{ address: "t12", agent: "pi", parent: "t10", name: "fix-login", status: "idle", state: "live", where: "Space / 👑 Space Lead" },
+			{ address: "t13", agent: "zsh", state: "live", where: "Solo / Solo Tab" },
+			{ address: "t14", agent: "pi", status: "idle", state: "live", where: "Solo / Solo Tab" },
+		],
+	};
+	const DETAILS = new Map([
+		["t10", { created_ms: 100, labels: {} }],
+		["t11", { created_ms: 200, labels: {} }],
+		["t12", { created_ms: 300, labels: { "project.title": "Fix Login Bug" } }],
+	]);
+
+	it("asks hc get only for sub-agents and agents sharing a tab", () => {
+		assert.deepEqual(needsDetail(SHARED).sort(), ["t10", "t11", "t12"]);
+		assert.deepEqual(needsDetail(null), []);
+	});
+
+	it("names a sub-agent by its project.title, else its name label", () => {
+		assert.equal(buildLabelMap(SHARED, DETAILS).get("t12"), "Fix Login Bug");
+		assert.equal(buildLabelMap(SHARED).get("t12"), "fix-login");
+	});
+
+	it("gives a shared tab's name to its oldest agent only", () => {
+		const map = buildLabelMap(SHARED, DETAILS);
+		assert.equal(map.get("t10"), "Space Lead");
+		assert.equal(map.has("t11"), false);
+		const none = buildLabelMap(SHARED); // no creation times: nobody guesses
+		assert.equal(none.has("t10"), false);
+		assert.equal(none.has("t11"), false);
+	});
+
+	it("gives the tab name to the one agent beside a shell", () => {
+		const map = buildLabelMap(SHARED);
+		assert.equal(map.get("t14"), "Solo Tab");
+		assert.equal(map.has("t13"), false);
+	});
+});
+
 describe("refresher", () => {
 	it("throttles, coalesces and reports only real changes", async () => {
 		setLabels(new Map());
@@ -288,6 +332,32 @@ describe("refresher", () => {
 		assert.equal(getLabels(), LABELS);
 		const bad = createRefresher({ run: async () => "not json" });
 		assert.equal(await bad.refresh(true), false);
+	});
+
+	it("feeds hc get details into the map and shares it with tidy cards", async () => {
+		setLabels(new Map());
+		const gets = [];
+		const r = createRefresher({
+			run: async () => JSON.stringify({ terminals: [{ address: "t5", agent: "pi", parent: "t4", name: "slug", state: "live" }] }),
+			get: async (a) => (gets.push(a), JSON.stringify({ address: a, created_ms: 1, labels: { "project.title": "Readable Title" } })),
+		});
+		assert.equal(await r.refresh(true), true);
+		assert.equal(getLabels().get("t5"), "Readable Title");
+		assert.equal(agentName("t5"), "Readable Title");
+		await r.refresh(true);
+		assert.deepEqual(gets, ["t5"]); // cached per address
+		setLabels(new Map());
+	});
+
+	it("falls back to hc ls names when hc get fails", async () => {
+		setLabels(new Map());
+		const r = createRefresher({
+			run: async () => JSON.stringify({ terminals: [{ address: "t5", agent: "pi", parent: "t4", name: "slug", state: "live" }] }),
+			get: async () => { throw new Error("hc missing"); },
+		});
+		assert.equal(await r.refresh(true), true);
+		assert.equal(getLabels().get("t5"), "slug");
+		setLabels(new Map());
 	});
 });
 

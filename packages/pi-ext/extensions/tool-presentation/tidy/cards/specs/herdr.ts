@@ -1,4 +1,5 @@
 import { CYAN, MAGENTA } from "../../render.js";
+import { agentLabel, agentName } from "../../../../shared/agent-names.js";
 import { basename, firstLine, joinFacts, oneLine, rawExpanded, resultText, type CardArgs, type CardResult, type CardSpec } from "../spec.js";
 
 export const HERDR_INCOMING_MSG_TYPE = "herdr-chat-incoming";
@@ -217,12 +218,14 @@ function targetLabel(target: string, result?: CardResult): string {
       const json = JSON.parse(raw);
       const addr = typeof json.address === "string" ? json.address : typeof json.terminal === "string" ? json.terminal : "";
       const name = typeof json.name === "string" ? json.name : "";
-      if (name && addr && name !== addr) return `@${name} (${addr})`;
-      if (addr) return `@${addr}`;
+      if (addr) return agentLabel(addr, name);
     } catch { /* ignore non-JSON output */ }
   }
-  return `@${target}`;
+  return agentLabel(target);
 }
+
+// `wait @Agent Infra Lead (t2zw)` when the address has a human readable name, else `wait t2zw`.
+const named = (target: string | undefined): string => (target && agentName(target) ? agentLabel(target) : target ?? "");
 
 function chatThreadUrl(peer: string): string {
   const self = (process.env.HC_TERMINAL_ID || "human").trim() || "human";
@@ -262,7 +265,7 @@ export function hcToolSpec(args?: CardArgs): CardSpec | undefined {
       icon: "󰇮",
       color: MAGENTA,
       label: "herdr-chat",
-      headline: (a) => `message @${resolveSend(a).target}`,
+      headline: (a) => `message ${agentLabel(resolveSend(a).target)}`,
       target: (a, r) => targetLabel(resolveSend(a).target, r),
       running: () => "sending",
       summary: (r, a) => {
@@ -321,13 +324,13 @@ export function hcToolSpec(args?: CardArgs): CardSpec | undefined {
     label: "herdr",
     headline: (a) => {
       const p = resolveGeneric(a);
-      const who = p.name || p.target;
+      const who = p.name || named(p.target);
       const verb = GENERIC_VERB[p.sub] ?? `hc ${p.sub}`;
       return who ? `${verb} ${who}` : verb;
     },
     target: (a) => {
       const p = resolveGeneric(a);
-      const who = p.name || p.target;
+      const who = p.name || named(p.target);
       return who ? `${p.sub} ${who}` : p.sub;
     },
     running: () => (genericCmd.sub === "wait" ? "waiting" : "running"),
@@ -354,9 +357,7 @@ export const herdrChatIncomingSpec: CardSpec = {
   label: "herdr-chat",
   headline: (a) => {
     const addr = String(a?.fromAddress ?? "");
-    const name = String(a?.fromName ?? "");
-    if (name && addr && name !== addr) return `from @${name} (${addr})`;
-    return addr ? `from @${addr}` : "incoming message";
+    return addr ? `from ${agentLabel(addr, a?.fromName)}` : "incoming message";
   },
   target: (a) => oneLine(a?.body ?? ""),
   summary: () => "received",

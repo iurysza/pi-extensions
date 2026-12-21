@@ -97,6 +97,7 @@ import { registerMessageCards } from "./message-cards.js";
 import { installTalkToNoticeView } from "./talkto-notice-view.js";
 import { installPlannotatorIncomingView, plannotatorIncomingCard } from "./plannotator-incoming-view.js";
 import { PLANNOTATOR_INCOMING_MSG_TYPE, parsePlannotatorIncoming } from "./cards/specs/plannotator-incoming.js";
+import { clearSubagents, launchName, rememberSubagent, rememberSubagentsFrom } from "../../shared/agent-names.js";
 export { buildToolBlock, fitToolLine, formatElapsed } from "./cards/card.js";
 
 export { withReasoning } from "./tool-composition.js";
@@ -472,6 +473,10 @@ export function createTidyExtension(dependencies: TidyExtensionDependencies = {}
 			expanded: () => { try { return noticeUi?.getToolsExpanded?.() ?? false; } catch { return false; } },
 			background: () => { const theme = noticeUi?.theme; return theme ? (text: string) => theme.bg("userMessageBg", text) : undefined; },
 		});
+		const restoreSubagentNames = (ctx: any) => {
+			clearSubagents();
+			try { rememberSubagentsFrom(ctx.sessionManager.getBranch()); } catch { /* names are display sugar */ }
+		};
 		const restoreTimeline = (_event: unknown, ctx: any) => {
 			for (const timer of elapsedTimerByCallId.values()) clearInterval(timer);
 			elapsedTimerByCallId.clear();
@@ -485,8 +490,12 @@ export function createTidyExtension(dependencies: TidyExtensionDependencies = {}
 			plannotatorView.activate();
 			try { if (ctx?.hasUI !== false && ctx?.ui) noticeUi = ctx.ui; } catch { noticeUi = undefined; }
 			restoreTimeline(event, ctx);
+			restoreSubagentNames(ctx);
 		});
-		pi.on("session_tree", restoreTimeline);
+		pi.on("session_tree", (event: unknown, ctx: any) => {
+			restoreTimeline(event, ctx);
+			restoreSubagentNames(ctx);
+		});
 
 		pi.on("tool_execution_start", async (e: any) => {
 			// Replayed provider results already ran elsewhere; playback time is not execution time.
@@ -501,6 +510,8 @@ export function createTidyExtension(dependencies: TidyExtensionDependencies = {}
 			if (!e.isError) currentTurn.push({ tool: e.toolName, path: path ?? "(unknown)", diff: (e?.result?.details?.diff as string | undefined) ?? "" });
 		});
 		pi.on("tool_result", async (e: any) => {
+			// Pi subagents: remember the launch name for the id, so later steer/result cards can show it.
+			if (e.toolName === "Agent") rememberSubagent(e.details?.agentId, launchName(e.input));
 			if (!ownedTools.has(e.toolName)) return;
 			const timing = timeline.finish(e.toolCallId, Date.now()); if (!timing) return;
 			return { details: {
