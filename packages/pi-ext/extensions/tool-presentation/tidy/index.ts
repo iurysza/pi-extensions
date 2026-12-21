@@ -95,6 +95,8 @@ import { cardRenderers, cardRuntime, specForTool } from "./cards/index.js";
 import { ChillState, chillRenderers, hasText } from "./chill.js";
 import { registerMessageCards } from "./message-cards.js";
 import { installTalkToNoticeView } from "./talkto-notice-view.js";
+import { installPlannotatorIncomingView, plannotatorIncomingCard } from "./plannotator-incoming-view.js";
+import { PLANNOTATOR_INCOMING_MSG_TYPE, parsePlannotatorIncoming } from "./cards/specs/plannotator-incoming.js";
 export { buildToolBlock, fitToolLine, formatElapsed } from "./cards/card.js";
 
 export { withReasoning } from "./tool-composition.js";
@@ -462,6 +464,14 @@ export function createTidyExtension(dependencies: TidyExtensionDependencies = {}
 			expanded: () => { try { return noticeUi?.getToolsExpanded?.() ?? false; } catch { return false; } },
 			background: () => { const theme = noticeUi?.theme; return theme ? (text: string) => theme.bg("userMessageBg", text) : undefined; },
 		});
+		// Plannotator Inbox wakes and decisions stay user messages too (the Inbox acks them in message_start).
+		const plannotatorView = installPlannotatorIncomingView((dependencies.userMessagePrototype ?? UserMessageComponent?.prototype), {
+			mode: () => tidyMode,
+			icons: () => tidyIcons,
+			expandedMaxLines: () => expandedMaxLines,
+			expanded: () => { try { return noticeUi?.getToolsExpanded?.() ?? false; } catch { return false; } },
+			background: () => { const theme = noticeUi?.theme; return theme ? (text: string) => theme.bg("userMessageBg", text) : undefined; },
+		});
 		const restoreTimeline = (_event: unknown, ctx: any) => {
 			for (const timer of elapsedTimerByCallId.values()) clearInterval(timer);
 			elapsedTimerByCallId.clear();
@@ -472,6 +482,7 @@ export function createTidyExtension(dependencies: TidyExtensionDependencies = {}
 		};
 		pi.on("session_start", (event: unknown, ctx: any) => {
 			noticeView.activate();
+			plannotatorView.activate();
 			try { if (ctx?.hasUI !== false && ctx?.ui) noticeUi = ctx.ui; } catch { noticeUi = undefined; }
 			restoreTimeline(event, ctx);
 		});
@@ -505,6 +516,7 @@ export function createTidyExtension(dependencies: TidyExtensionDependencies = {}
 		});
 		pi.on("session_shutdown", async () => {
 			noticeView.dispose();
+			plannotatorView.dispose();
 			for (const timer of elapsedTimerByCallId.values()) clearInterval(timer);
 			elapsedTimerByCallId.clear();
 		});
@@ -520,14 +532,28 @@ export function createTidyExtension(dependencies: TidyExtensionDependencies = {}
 				? new ExpandedCard(parts, bg, () => expandedMaxLines)
 				: new WidthAwareLines(() => { const { head, body, tail } = parts(); return [...head, ...body, ...tail]; }, bg);
 		});
+		pi.registerMessageRenderer(PLANNOTATOR_INCOMING_MSG_TYPE, (message: any, { expanded }: { expanded: boolean }, theme: Theme) => {
+			const model = message.details?.kind ? message.details : parsePlannotatorIncoming(typeof message.content === "string" ? message.content : "");
+			const bg = (text: string) => theme.bg("userMessageBg", text);
+			if (!model) return new WidthAwareLines(String(message.content ?? "").split("\n"), bg);
+			return plannotatorIncomingCard(model, {
+				mode: () => tidyMode, icons: () => tidyIcons, expandedMaxLines: () => expandedMaxLines, expanded: () => expanded, background: () => bg,
+			}, () => expanded);
+		});
 		pi.on("input", (event) => {
-			if (event.source !== "interactive") return { action: "continue" };
-			const parsed = parseIncomingHc(event.text);
-			if (!parsed) return { action: "continue" };
+			if (event.source !== "interactive" && event.source !== "extension") return { action: "continue" };
+			const hc = parseIncomingHc(event.text);
+			if (!hc) return { action: "continue" };
+			// Plannotator feedback relayed through `hc send` (Herdr's file browser) is a Plannotator card, not a chat.
+			// Only the <hc> form is rewritten: bare Inbox wakes stay user messages (see plannotator-incoming-view.ts).
+			const plannotator = parsePlannotatorIncoming(event.text);
+			if (!plannotator && event.source !== "interactive") return { action: "continue" };
 			const content = event.images?.length ? [{ type: "text" as const, text: event.text }, ...event.images] : event.text;
 			const delivery = event.streamingBehavior ? { deliverAs: event.streamingBehavior } : { triggerTurn: true };
 			queueMicrotask(() => {
-				void pi.sendMessage({ customType: HERDR_INCOMING_MSG_TYPE, content, display: true, details: parsed }, delivery);
+				void (plannotator
+					? pi.sendMessage({ customType: PLANNOTATOR_INCOMING_MSG_TYPE, content, display: true, details: plannotator }, delivery)
+					: pi.sendMessage({ customType: HERDR_INCOMING_MSG_TYPE, content, display: true, details: hc }, delivery));
 			});
 			return { action: "handled" };
 		});

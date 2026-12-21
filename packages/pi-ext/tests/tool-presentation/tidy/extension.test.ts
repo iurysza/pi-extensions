@@ -685,7 +685,7 @@ test("enabled startup preserves every optional registration", async () => {
     "input",
   ]);
   assert.deepEqual(registrations.shortcuts, ["ctrl+shift+o"]);
-  assert.deepEqual(registrations.renderers, ["minimal-turn-diff", "herdr-chat-incoming"]);
+  assert.deepEqual(registrations.renderers, ["minimal-turn-diff", "herdr-chat-incoming", "plannotator-incoming"]);
   assert.deepEqual(registrations.tools, [
     "read",
     "write",
