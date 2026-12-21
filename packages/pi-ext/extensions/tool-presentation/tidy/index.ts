@@ -48,6 +48,7 @@ import {
 	createGrepTool,
 	createLsTool,
 	createReadTool,
+	UserMessageComponent,
 } from "@earendil-works/pi-coding-agent";
 import { Container, truncateToWidth } from "@earendil-works/pi-tui";
 import {
@@ -93,6 +94,7 @@ import { HERDR_INCOMING_MSG_TYPE, herdrChatIncomingSpec, parseIncomingHc } from 
 import { cardRenderers, cardRuntime, specForTool } from "./cards/index.js";
 import { ChillState, chillRenderers, hasText } from "./chill.js";
 import { registerMessageCards } from "./message-cards.js";
+import { installTalkToNoticeView } from "./talkto-notice-view.js";
 export { buildToolBlock, fitToolLine, formatElapsed } from "./cards/card.js";
 
 export { withReasoning } from "./tool-composition.js";
@@ -245,6 +247,8 @@ export interface TidyExtensionDependencies {
 	decorateSource?: (source: SourceToolDefinition) => SourceToolDefinition;
 	isReplayCall?: (toolCallId: string) => boolean;
 	onToolsReady?: () => void;
+	/** Test seam: the prototype whose TalkTo notices draw as cards. Defaults to Pi's UserMessageComponent. */
+	userMessagePrototype?: unknown;
 }
 
 function previewText(preview: PiFffLifecyclePreview): string {
@@ -447,6 +451,17 @@ export function createTidyExtension(dependencies: TidyExtensionDependencies = {}
 			} as SourceToolDefinition;
 		};
 
+		// TalkTo notices stay real user messages (the plugin and herdr-chats match their exact text);
+		// only their drawing changes. See talkto-notice-view.ts.
+		let noticeUi: { theme?: Theme; getToolsExpanded?: () => boolean } | undefined;
+		// The latest install owns the hook. Shutdown makes it inert until the next session_start.
+		const noticeView = installTalkToNoticeView((dependencies.userMessagePrototype ?? UserMessageComponent?.prototype), {
+			mode: () => tidyMode,
+			icons: () => tidyIcons,
+			expandedMaxLines: () => expandedMaxLines,
+			expanded: () => { try { return noticeUi?.getToolsExpanded?.() ?? false; } catch { return false; } },
+			background: () => { const theme = noticeUi?.theme; return theme ? (text: string) => theme.bg("userMessageBg", text) : undefined; },
+		});
 		const restoreTimeline = (_event: unknown, ctx: any) => {
 			for (const timer of elapsedTimerByCallId.values()) clearInterval(timer);
 			elapsedTimerByCallId.clear();
@@ -455,7 +470,11 @@ export function createTidyExtension(dependencies: TidyExtensionDependencies = {}
 				.map((entry: any) => entry.message);
 			timeline.restore(results);
 		};
-		pi.on("session_start", restoreTimeline);
+		pi.on("session_start", (event: unknown, ctx: any) => {
+			noticeView.activate();
+			try { if (ctx?.hasUI !== false && ctx?.ui) noticeUi = ctx.ui; } catch { noticeUi = undefined; }
+			restoreTimeline(event, ctx);
+		});
 		pi.on("session_tree", restoreTimeline);
 
 		pi.on("tool_execution_start", async (e: any) => {
@@ -485,6 +504,7 @@ export function createTidyExtension(dependencies: TidyExtensionDependencies = {}
 			for (const timer of elapsedTimerByCallId.values()) clearInterval(timer); elapsedTimerByCallId.clear();
 		});
 		pi.on("session_shutdown", async () => {
+			noticeView.dispose();
 			for (const timer of elapsedTimerByCallId.values()) clearInterval(timer);
 			elapsedTimerByCallId.clear();
 		});

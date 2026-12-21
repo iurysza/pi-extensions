@@ -17,8 +17,8 @@ const text = (value: unknown): string => typeof value === "string" ? value : "";
 const shortId = (value: unknown): string => text(value).slice(0, 8);
 const plural = (n: number, noun: string, many = `${noun}s`) => `${n} ${n === 1 ? noun : many}`;
 /** `2026-12-19T10:36:15.381Z` → `2026-12-19 10:36 UTC`; never depends on the local zone. */
-const stamp = (iso: unknown): string => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(text(iso)) ? `${text(iso).slice(0, 10)} ${text(iso).slice(11, 16)} UTC` : text(iso);
-const clock = (iso: unknown): string => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(text(iso)) ? text(iso).slice(11, 16) : "";
+export const stamp = (iso: unknown): string => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(text(iso)) ? `${text(iso).slice(0, 10)} ${text(iso).slice(11, 16)} UTC` : text(iso);
+export const clock = (iso: unknown): string => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(text(iso)) ? text(iso).slice(11, 16) : "";
 
 /** Signal links carry their secret after the last `.` of the path. Mask it everywhere. */
 export function redactSecrets(value: string): string {

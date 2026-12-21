@@ -26,6 +26,15 @@ The wrapper reads state at render time and requests redraws when calls finish or
 
 Unknown tools retain `next()` unchanged, including in chill mode. Pi-managed image attachments render outside the resolver's components, so folding the card does not hide those attachments. These boundaries need review if chill must hide every possible tool display.
 
+## Injected chat messages
+
+Some extensions inject chat items that are not tool calls. Each gets a tidy card too.
+
+- Herdr `<hc from="…">` messages: `tidy/index.ts` rewrites the interactive `input` into a `herdr-chat-incoming` custom message, drawn with `herdrChatIncomingSpec`.
+- TalkTo notices: the talkto-plugin submits them with `pi.sendUserMessage(text)` (`source: "extension"`). They are **not** rewritten. The plugin confirms delivery by waiting for a `message_start` user message with exactly that text, and `talkto-chats.ts` (herdr-chats) observes the same `input` and `message_start` events. A rewrite to a custom message would make the plugin resend the notice. Instead `tidy/talkto-notice-view.ts` wraps `UserMessageComponent.prototype.rebuild` and draws a TalkTo notice with `talktoNoticeSpec` (`cards/specs/talkto-notice.ts`). The stored entry, model context and observers keep the original text. Ctrl+O expands it via a `setExpanded` added to the prototype.
+
+The parser follows the plugin's `core/notice.ts`. `tests/tool-presentation/tidy/talkto-notice-fixtures.ts` is generated from that file; regenerate it when the plugin changes its wording. A notice the parser cannot read still renders as plain Markdown.
+
 ## Coverage and evidence
 
 All existing spec families now work through the resolver: memory, session tools, cmux, Cursor questions and skills, delegation, web tools, directories, visual artifacts, plan review, codemode, MCP tools, and MCP resources.
