@@ -29,6 +29,7 @@ import { runFavouriteModels } from "./favourite-models.js";
 import { launchSkillEditor } from "./skill-editor.js";
 import { categorizeSkillCommands, skillCommandLabel } from "./skill-categories.js";
 import { handleSkillTagInput, registerSkillPicker, selectSkill, SKILL_TAG } from "./skill-tag.js";
+import { type AgentDirectory, agentTagEntry, createAgentDirectory, registerAgentPicker, registerAgentTagContext } from "./agent-tag.js";
 import { OverlayFrame } from "../shared/overlay.js";
 import { copyToClipboard } from "../pi-telescope/clipboard.js";
 import { stashDraft } from "./stash-draft.js";
@@ -54,7 +55,7 @@ const HOME_GROUPS: { key: string; label: string; children: string[] }[] = [
 ];
 // Home order and dividers. Unlisted entries land in "Other" above the footer.
 const HOME_SECTIONS: HomeSection[] = [
-	{ title: "Find", keys: ["k", "e"] },
+	{ title: "Find", keys: ["t", "k", "e"] },
 	{ title: "Agent", keys: ["n", "m", "c", "b", "v", "g"] },
 	{ title: "This session", keys: ["s", "r", "a", "y"] },
 ];
@@ -68,6 +69,7 @@ export function buildEntries(
 	pi: ExtensionAPI,
 	ctx: ExtensionContext,
 	openFavouriteModels: (ctx: ExtensionContext) => Promise<void>,
+	agents?: AgentDirectory,
 ): MenuEntry[] {
 	const entries: TopLevelEntry[] = [];
 
@@ -421,7 +423,9 @@ export function buildEntries(
 		},
 	});
 
-	return HOME_GROUPS.reduce<MenuEntry[]>((menu, group) => groupEntries(menu, group), entries);
+	const home = HOME_GROUPS.reduce<MenuEntry[]>((menu, group) => groupEntries(menu, group), entries);
+	// Added after grouping: Writing style also uses `t`, inside More.
+	return agents?.self ? [...home, agentTagEntry(agents)] : home;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -781,7 +785,10 @@ export default function leaderKeyExtension(pi: ExtensionAPI) {
 		? handleSkillTagInput(event.text, pi)
 		: { action: "continue" });
 
-	let skillPickerRegistered = false;
+	const agents = createAgentDirectory();
+	registerAgentTagContext(pi, agents);
+
+	let pickersRegistered = false;
 	let stopFavouriteModelsShortcut: (() => void) | undefined;
 	let favouriteModelsOpen = false;
 
@@ -799,7 +806,7 @@ export default function leaderKeyExtension(pi: ExtensionAPI) {
 	async function openLeaderKey(ctx: ExtensionContext) {
 		if (!ctx.hasUI) return;
 
-		const collected = collectCommandMenus(pi, buildEntries(pi, ctx, openFavouriteModels), (message) => ctx.ui.notify(message, "warning"), ROOT_EXTENSION_MENU_IDS);
+		const collected = collectCommandMenus(pi, buildEntries(pi, ctx, openFavouriteModels, agents), (message) => ctx.ui.notify(message, "warning"), ROOT_EXTENSION_MENU_IDS);
 		const { entries, headings } = sectionEntries(collected, HOME_SECTIONS, HOME_FOOTER);
 
 		const selected = await withHerdrNavigationPassthrough(() => ctx.ui.custom<ActionItem | null>(
@@ -837,9 +844,10 @@ export default function leaderKeyExtension(pi: ExtensionAPI) {
 	pi.on("session_start", async (_event, ctx) => {
 		if (!ctx.hasUI) return;
 
-		if (!skillPickerRegistered) {
-			skillPickerRegistered = true;
+		if (!pickersRegistered) {
+			pickersRegistered = true;
 			registerSkillPicker(pi, ctx);
+			registerAgentPicker(ctx, agents);
 		}
 		clearHerdrNavigationPassthrough();
 		stopFavouriteModelsShortcut?.();

@@ -102,6 +102,8 @@ export interface SearchableItem {
 	label: string;
 	description?: string;
 	category?: SearchableCategory;
+	/** Extra text to search, not shown. */
+	keywords?: string;
 }
 
 export interface SearchableSelectAlternateAction<T extends string> {
@@ -122,6 +124,7 @@ export function filterSearchableItems(
 			item.description,
 			item.category?.id,
 			item.category?.label,
+			item.keywords,
 		].filter(Boolean).join(" "));
 	}
 

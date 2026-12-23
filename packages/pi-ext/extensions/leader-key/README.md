@@ -10,6 +10,16 @@ In the main Pi editor, Ctrl+Shift+S copies the current draft to the system clipb
 
 On interactive submission, Leader Key checks that the skill still exists and translates the tag into Pi's native `/skill:pr-review` command. An unknown tag stays in the editor with a warning. A valid tag can be sent without a request; Pi then loads the skill and starts a model turn. Typed `/skill:name` commands still work. The tag is editable text, not a styled editor component.
 
+## Tag an agent
+
+Inside Herdr, `@` lists live agents first, then files. Typing after `@` matches an agent's name, address, title, space, project, worktree, folder, parent, role, harness or status. Picking one inserts `@Knowledge Base - t336 ` at the cursor. `Ctrl+X`, then `t` opens the same list as a searchable picker, and there the search can contain spaces. Shells, finished terminals and the current agent are not listed.
+
+On send, the message stays as typed. `agent-tag.ts` runs `hc get` for each tag and adds a hidden `herdr-tagged-agents` message with the agent's role, folder, harness and status, and the `hc` commands to read, message and wait on it. It is stored in the session with `display: false`, so it needs no tidy card. A prompt without tags runs nothing.
+
+A message queued while Pi is working does not start a new run, so it gets no hidden block. The model still sees the name and address in the tag.
+
+The tag format is shared with Pilot. `extractAgentTags` also reads Pilot's longer form, `@Knowledge Base - t336 [Herdr agent: ...]`. Agents come from `hc ls --json`, cached for 4 seconds and refreshed in the background. Without `HC_TERMINAL_ID` or `hc`, `@` lists only files.
+
 ## Register an extension menu
 
 Other extensions contribute without importing Leader Key. Register each slash command with `pi.registerCommand`, then listen for `command-menu:collect:v1`:
