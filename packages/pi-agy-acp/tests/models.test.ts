@@ -181,13 +181,24 @@ test("toAgyEffort maps and clamps Pi thinking levels onto supported tiers", () =
 	const fourTiers: AgyEffort[] = ["low", "medium", "high", "xhigh"];
 	const threeTiers: AgyEffort[] = ["low", "medium", "high"];
 	const twoTiers: AgyEffort[] = ["low", "high"];
-
-	assert.equal(toAgyEffort("xhigh", fourTiers), "xhigh");
-	assert.equal(toAgyEffort("xhigh", threeTiers), "high");
-	assert.equal(toAgyEffort("max", fourTiers), "high");
-	assert.equal(toAgyEffort("minimal", threeTiers), "low");
-	assert.equal(toAgyEffort("medium", twoTiers), "high");
-	assert.equal(toAgyEffort(undefined, fourTiers), "low");
+	for (const [level, tiers, expected] of [
+		["low", threeTiers, "low"],
+		["medium", threeTiers, "medium"],
+		["high", threeTiers, "high"],
+		["xhigh", fourTiers, "xhigh"],
+		["low", twoTiers, "low"],
+		["high", twoTiers, "high"],
+		// Clamped to the nearest supported tier.
+		["minimal", threeTiers, "low"],
+		["medium", twoTiers, "high"],
+		["xhigh", threeTiers, "high"],
+		["max", fourTiers, "high"],
+		// No level: the cheapest available tier.
+		[undefined, fourTiers, "low"],
+		[undefined, twoTiers, "low"],
+	] as const) {
+		assert.equal(toAgyEffort(level, tiers), expected, `${level} on ${tiers.join("/")}`);
+	}
 });
 
 test("parseSessionConfigState and planConfigOptionSwitches plan minimal mid-session updates", () => {

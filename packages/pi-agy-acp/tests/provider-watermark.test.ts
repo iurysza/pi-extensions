@@ -269,44 +269,23 @@ test("failed turn on the same conversation: watermark is not advanced (backlog r
 	});
 });
 
-test("unknown-status turn on the same conversation: watermark is not advanced", async () => {
-	await withEnv({ AGY_DIGEST: "1", AGY_SYSTEM_PROMPT: "off" }, async () => {
-		const h = harness([
-			"conv-a",
-			{ conversationId: "conv-a", status: "UNKNOWN" },
-			"conv-a",
-		]);
-		try {
-			await runTurn(h, ["first task"]);
-			await runTurn(h, ["first task", "second"]);
-			const disk = await readDisk(h.storePath);
-			const key = Object.keys(disk)[0];
-			const rec = disk[key] as { conversationId: string; lastMessageCount: number };
-			assert.equal(rec.conversationId, "conv-a");
-			assert.equal(rec.lastMessageCount, 1, "unknown outcome must not advance the watermark");
-		} finally {
-			fs.rmSync(h.dir, { recursive: true, force: true });
-		}
+for (const [label, outcome] of [
+	["unknown-status", { status: "UNKNOWN" }],
+	["aborted", { status: "OK", aborted: true }],
+] as const) {
+	test(`${label} turn on the same conversation: watermark is not advanced`, async () => {
+		await withEnv({ AGY_DIGEST: "1", AGY_SYSTEM_PROMPT: "off" }, async () => {
+			const h = harness(["conv-a", { conversationId: "conv-a", ...outcome }, "conv-a"]);
+			try {
+				await runTurn(h, ["first task"]);
+				await runTurn(h, ["first task", "second"]);
+				const disk = await readDisk(h.storePath);
+				const rec = Object.values(disk)[0] as { conversationId: string; lastMessageCount: number };
+				assert.equal(rec.conversationId, "conv-a");
+				assert.equal(rec.lastMessageCount, 1);
+			} finally {
+				fs.rmSync(h.dir, { recursive: true, force: true });
+			}
+		});
 	});
-});
-
-test("aborted turn on the same conversation: watermark is not advanced", async () => {
-	await withEnv({ AGY_DIGEST: "1", AGY_SYSTEM_PROMPT: "off" }, async () => {
-		const h = harness([
-			"conv-a",
-			{ conversationId: "conv-a", status: "OK", aborted: true },
-			"conv-a",
-		]);
-		try {
-			await runTurn(h, ["first task"]);
-			await runTurn(h, ["first task", "second"]);
-			const disk = await readDisk(h.storePath);
-			const key = Object.keys(disk)[0];
-			const rec = disk[key] as { conversationId: string; lastMessageCount: number };
-			assert.equal(rec.conversationId, "conv-a");
-			assert.equal(rec.lastMessageCount, 1, "aborted turn must not advance the watermark");
-		} finally {
-			fs.rmSync(h.dir, { recursive: true, force: true });
-		}
-	});
-});
+}

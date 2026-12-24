@@ -16,7 +16,6 @@ import {
 	checkAgyCliVersion,
 	compareVersionTuples,
 	describeAgyVersionCheck,
-	MIN_AGY_ACP_VERSION,
 	parseAgyVersionTriple,
 	resetAgyVersionCache,
 	agyUpdateMessage,
@@ -55,29 +54,23 @@ test("compareVersionTuples: numeric, not lexicographic", () => {
 
 // --- agyVersionVerdict -------------------------------------------------------
 
-test("agyVersionVerdict: ok at and above the ACP floor (the default)", () => {
-	assert.equal(agyVersionVerdict("1.5.3").status, "ok");
-	assert.equal(agyVersionVerdict("1.10.0").status, "ok");
-	assert.equal(agyVersionVerdict("1.5.3").version, "1.5.3");
-});
-
-test("agyVersionVerdict: unsupported below the floor", () => {
-	const v = agyVersionVerdict("1.5.2");
-	assert.equal(v.status, "unsupported");
-	assert.equal(v.version, "1.5.2");
-});
-
-test("agyVersionVerdict: development builds never gate", () => {
-	assert.equal(agyVersionVerdict("dev").status, "development");
-	assert.equal(agyVersionVerdict("HEAD-12345").status, "development");
-	assert.equal(agyVersionVerdict("development build 1.0.0").status, "development");
-	// A dev token plus an old triple still reads as development.
-	assert.equal(agyVersionVerdict("1.0.0-dev").status, "development");
-});
-
-test("agyVersionVerdict: invalid when no triple", () => {
-	assert.equal(agyVersionVerdict("").status, "invalid");
-	assert.equal(agyVersionVerdict("hello world").status, "invalid");
+test("agyVersionVerdict: every status, against the ACP floor by default", () => {
+	for (const [raw, status, version] of [
+		// 1.5.3 is the first agy that ships `agy acp`.
+		["1.5.3", "ok", "1.5.3"],
+		["1.10.0", "ok", "1.10.0"],
+		["1.5.2", "unsupported", "1.5.2"],
+		// Development builds never gate, even with an old triple beside the token.
+		["dev", "development", "dev"],
+		["HEAD-12345", "development", "dev"],
+		["development build 1.0.0", "development", "dev"],
+		["1.0.0-dev", "development", "dev"],
+		["", "invalid", undefined],
+		["hello world", "invalid", undefined],
+	] as const) {
+		const verdict = agyVersionVerdict(raw);
+		assert.deepEqual([verdict.status, verdict.version], [status, version], raw);
+	}
 });
 
 test("agyVersionVerdict: custom floor", () => {
@@ -87,18 +80,18 @@ test("agyVersionVerdict: custom floor", () => {
 
 // --- checkAgyCliVersion (fake binaries) --------------------------------------
 
-test("native ACP requires an agy version that ships agy acp", () => {
-	assert.equal(MIN_AGY_ACP_VERSION, "1.5.3");
-	assert.equal(agyVersionVerdict("1.5.2", MIN_AGY_ACP_VERSION).status, "unsupported");
-	assert.equal(agyVersionVerdict("1.5.3", MIN_AGY_ACP_VERSION).status, "ok");
-});
-
-test("checkAgyCliVersion: ok, unsupported, development, invalid", async () => {
-	assert.equal((await checkAgyCliVersion(makeFakeBinary("1.5.17"))).status, "ok");
-	assert.equal((await checkAgyCliVersion(makeFakeBinary("1.2.10"))).status, "unsupported");
-	assert.equal((await checkAgyCliVersion(makeFakeBinary("dev build"))).status, "development");
-	assert.equal((await checkAgyCliVersion(makeFakeBinary("nonsense"))).status, "invalid");
-});
+test("checkAgyCliVersion: classifies what the binary prints", async () => {
+	for (const [output, status] of [
+		["1.5.17", "ok"],
+		["1.2.10", "unsupported"],
+		["dev build", "development"],
+		["nonsense", "invalid"],
+	] as const) {
+		assert.equal((await checkAgyCliVersion(makeFakeBinary(output))).status, status, output);
+	}
+	// macOS is slow to launch a new executable the first time (0.2-0.5s idle).
+	// Four in a row passed vitest's 5s default under full-suite load.
+}, 30_000);
 
 test("checkAgyCliVersion: unavailable for missing binary", async () => {
 	const missing = path.join(os.tmpdir(), `agy-missing-${process.pid}-${Math.random()}`);

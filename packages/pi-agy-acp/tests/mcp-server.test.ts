@@ -1,12 +1,10 @@
 // Tests for the decoupled MCP bridge server: the provider owns the tool
 // catalog and the round-trip; the server only ferries list/call.
 
-import { test, beforeEach, afterEach } from "vitest";
+import { test, afterEach } from "vitest";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
 import type { McpServerHandle, McpBridgeDeps } from "../src/mcp-server.js";
-import { bridgeMcpConfigDir, bridgeMcpConfigExists, startMcpServer, TOKEN_HEADER } from "../src/mcp-server.js";
+import { bridgeMcpConfigExists, startMcpServer, TOKEN_HEADER } from "../src/mcp-server.js";
 
 let handle: McpServerHandle | null = null;
 
@@ -14,6 +12,25 @@ afterEach(async () => {
 	await handle?.close();
 	handle = null;
 });
+
+/** One JSON-RPC round-trip over the real HTTP surface agy uses. */
+async function rpc<T>(server: McpServerHandle, method: string, params: object): Promise<T> {
+	const res = await fetch(`http://127.0.0.1:${server.port}/mcp`, {
+		method: "POST",
+		headers: {
+			"content-type": "application/json",
+			// The transport requires the MCP accept pair (fetch's default */* gets a 406).
+			accept: "application/json, text/event-stream",
+			[TOKEN_HEADER]: server.token,
+		},
+		body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+	});
+	assert.equal(res.status, 200);
+	// The JSON-RPC response rides an SSE data: line.
+	const dataLine = (await res.text()).split("\n").find((l) => l.startsWith("data:"));
+	assert.ok(dataLine, "expected an SSE data line");
+	return (JSON.parse(dataLine.slice(5)) as { result: T }).result;
+}
 
 function fakeDeps(overrides: Partial<McpBridgeDeps> = {}): McpBridgeDeps {
 	return {
@@ -26,6 +43,7 @@ function fakeDeps(overrides: Partial<McpBridgeDeps> = {}): McpBridgeDeps {
 }
 
 test("mcp-server: starts without pi, writes bridge config, cleans up on close", async () => {
+	assert.equal(bridgeMcpConfigExists(), false, "no config before a server runs in this pid");
 	const r = await startMcpServer(fakeDeps());
 	assert.equal(r.ok, true);
 	handle = r.handle!;
@@ -42,20 +60,17 @@ test("mcp-server: starts without pi, writes bridge config, cleans up on close", 
 });
 
 test("mcp-server: listTools is consulted per request (dynamic catalog)", async () => {
-	let calls = 0;
+	let names = ["first"];
 	const r = await startMcpServer(
-		fakeDeps({ listTools: () => { calls += 1; return []; } }),
+		fakeDeps({ listTools: () => names.map((name) => ({ name, description: name, inputSchema: { type: "object" } })) }),
 	);
 	handle = r.handle!;
-	assert.equal(r.ok, true);
-	// The catalog callback is wired; live HTTP round-trips are covered by the
-	// paid smoke (scripts/smoke-stream-json.mjs) since they need an agy client.
-	assert.equal(typeof depsListToolsShape(calls), "number");
+	const list = async () =>
+		(await rpc<{ tools: Array<{ name: string }> }>(handle!, "tools/list", {})).tools.map((t) => t.name);
+	assert.deepEqual(await list(), ["first"]);
+	names = ["second", "third"];
+	assert.deepEqual(await list(), ["second", "third"], "a catalog change is visible without a restart");
 });
-
-function depsListToolsShape(n: number): number {
-	return n;
-}
 
 test("mcp-server: onToolCall rejection surfaces as an isError result upstream", async () => {
 	const r = await startMcpServer(
@@ -66,7 +81,12 @@ test("mcp-server: onToolCall rejection surfaces as an isError result upstream", 
 		}),
 	);
 	handle = r.handle!;
-	assert.equal(r.ok, true);
+	const result = await rpc<{ isError?: boolean; content: Array<{ text?: string }> }>(handle, "tools/call", {
+		name: "mem_search",
+		arguments: {},
+	});
+	assert.equal(result.isError, true);
+	assert.match(result.content[0]?.text ?? "", /no active antigravity turn/);
 });
 
 test("mcp-server: 403s requests without or with a wrong x-bridge-token", async () => {
@@ -85,36 +105,7 @@ test("mcp-server: 403s requests without or with a wrong x-bridge-token", async (
 	// Wrong token, SAME length: exercises the constant-time compare path.
 	const sameLen = "x".repeat(handle.token.length);
 	assert.equal((await post({ [TOKEN_HEADER]: sameLen })).status, 403);
-	// Correct token passes the gate and answers the RPC. The transport
-	// requires the MCP accept pair (fetch's default */* gets a 406).
-	const ok = await fetch(url, {
-		method: "POST",
-		headers: {
-			"content-type": "application/json",
-			accept: "application/json, text/event-stream",
-			[TOKEN_HEADER]: handle.token,
-		},
-		body,
-	});
-	assert.equal(ok.status, 200);
-	// The transport answers with an SSE stream (the accept pair advertises
-	// text/event-stream); the JSON-RPC response rides a data: line.
-	const text = await ok.text();
-	const dataLine = text.split("\n").find((l) => l.startsWith("data:"));
-	assert.ok(dataLine, "expected an SSE data line");
-	const payload = JSON.parse(dataLine.slice(5).trim()) as { result?: { tools?: unknown[] } };
-	assert.ok(Array.isArray(payload.result?.tools));
-});
-
-test("mcp-server: no stale config before start", () => {
-	// Sanity: the per-pid path is only present while a server runs in this pid.
-	assert.equal(bridgeMcpConfigExists(), fs.existsSync(bridgeMcpConfigPathForTest()));
-});
-
-function bridgeMcpConfigPathForTest(): string {
-	return path.join(bridgeMcpConfigDir(), ".agents", "mcp_config.json");
-}
-
-beforeEach(() => {
-	/* no shared state beyond the handle */
+	// Correct token passes the gate and answers the RPC.
+	const listed = await rpc<{ tools: Array<{ name: string }> }>(handle, "tools/list", {});
+	assert.deepEqual(listed.tools.map((t) => t.name), ["mem_search"]);
 });

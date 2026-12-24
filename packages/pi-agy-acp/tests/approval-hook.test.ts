@@ -18,7 +18,6 @@ import {
 	buildGateGroup,
 	gateGroupKey,
 	gateHooksStaged,
-	hookScriptSource,
 	removeGateHooks,
 	stagedTimeoutSeconds,
 	stageGateHooks,
@@ -171,16 +170,7 @@ test("sweep with nothing to remove writes nothing", () => {
 	fs.rmSync(ws, { recursive: true, force: true });
 });
 
-// --- generated script + group shape (unchanged by the isolation fix) ------
-
-test("hook script source: posts, polls, fails closed on deadline", () => {
-	const src = hookScriptSource({ port: 47881, token: "secret-token", deadlineMs: 540_000 });
-	assert.match(src, /\/approval/);
-	assert.match(src, /x-bridge-token/);
-	assert.equal(src.includes("secret-token"), true);
-	assert.match(src, /decision: "deny", reason: "approval gate deadline exceeded"/);
-	assert.match(src, /decision: "deny", reason: "approval gate unreachable/);
-});
+// --- group shape (the generated script is executed in approval-hook-exec) ---
 
 test("stagedTimeoutSeconds floors at 60s and adds margin", () => {
 	assert.equal(stagedTimeoutSeconds(480_000), 540);

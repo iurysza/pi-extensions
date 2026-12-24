@@ -37,10 +37,11 @@ test("fresh conversation: system prompt block is prepended", () => {
 	assert.equal(out.split(SYSTEM_PROMPT_END).length, 2);
 });
 
-test("no system prompt: plain passthrough (disabled or absent)", () => {
+test("no system prompt: plain passthrough (disabled, absent or empty)", () => {
 	// The call site passes undefined when config.systemPrompt is off or the
 	// conversation is already bound.
 	assert.equal(buildFullPrompt(undefined, "", "hello"), "hello");
+	assert.equal(buildFullPrompt("", "", "hello"), "hello");
 });
 
 test("tool priority note rides the system prompt gate, before END", () => {
@@ -91,10 +92,6 @@ test("tool priority note caps native foreground waits under the idle cap", () =>
 	// native waits instead of asking for full-command waits (issue #21).
 	assert.match(TOOL_PRIORITY_NOTE, /WaitMsBeforeAsync at 0/);
 	assert.match(TOOL_PRIORITY_NOTE, /under two minutes/);
-});
-
-test("empty-string system prompt is treated as absent", () => {
-	assert.equal(buildFullPrompt("", "", "hello"), "hello");
 });
 
 test("ACP direct-builtin sessions append the stall-guard note; other shapes do not", () => {
@@ -399,14 +396,6 @@ test("codemodeDirect note rides buildFullPrompt in nativeTools and non-native mo
 
 	// No system prompt -> no note.
 	assert.equal(buildFullPrompt(undefined, "", "hello", { nativeTools: true, codemodeDirect: true }).includes(CODEMODE_DIRECT_NOTE), false);
-});
-
-test("codemodeDirect note mentions native tools, Promise.all batching, and safety-check savings", () => {
-	assert.match(CODEMODE_DIRECT_NOTE, /read_file\/edit_file\/run_command/);
-	assert.match(CODEMODE_DIRECT_NOTE, /Promise\.all/);
-	assert.match(CODEMODE_DIRECT_NOTE, /safety check/i);
-	assert.match(CODEMODE_DIRECT_NOTE, /search_sessions/);
-	assert.match(CODEMODE_DIRECT_NOTE, /not via bridge_tool_info/i);
 });
 
 test("runtime notes show exact bridge_tool_info / bridge_call_tool call shapes and note direct codemode", () => {

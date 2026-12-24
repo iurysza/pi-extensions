@@ -138,16 +138,10 @@ describe("queued-messages ensureQueuedMessagesInFile", () => {
 });
 
 describe("queued-messages ensureQueuedMessagesDefaults", () => {
-	it("writes only the CLI settings shared by both engines", () => {
-		const dir = tmpDir();
-		const cliFile = path.join(dir, "cli", "settings.json");
-		const retiredAcpFile = path.join(dir, "acp", "settings.json");
-
+	it("writes the CLI settings file", () => {
+		const cliFile = path.join(tmpDir(), "cli", "settings.json");
 		const report = ensureQueuedMessagesDefaults({ cliSettingsPath: cliFile });
-
 		assert.equal(report.updated, true);
-		const cliJson = JSON.parse(fs.readFileSync(cliFile, "utf8"));
-		assert.equal(cliJson.queuedMessages, "send-immediately");
-		assert.equal(fs.existsSync(retiredAcpFile), false);
+		assert.equal(JSON.parse(fs.readFileSync(cliFile, "utf8")).queuedMessages, "send-immediately");
 	});
 });

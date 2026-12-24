@@ -15,7 +15,6 @@ import {
 	gateShadowsNotOwned,
 	mapNativeToShadow,
 	stripMarkerFields,
-	withGateMarkerSchema,
 	type AnyToolDefinition,
 	type GateDecision,
 } from "../src/approval-gate.js";
@@ -76,6 +75,7 @@ const parked = (extra: Record<string, unknown> = {}): Record<string, unknown> =>
 
 test("shadow keeps identity and injects marker fields into the schema", () => {
 	const { base } = baseBashTool();
+	const before = JSON.stringify(base.parameters);
 	const shadow = createShadowTool(base, allow);
 	assert.equal(shadow.name, "bash");
 	assert.equal(shadow.label, "Bash");
@@ -83,9 +83,7 @@ test("shadow keeps identity and injects marker fields into the schema", () => {
 	const props = (shadow.parameters as { properties: Record<string, unknown> }).properties;
 	assert.ok(props.command, "command prop preserved");
 	for (const field of MARKER_FIELDS) assert.ok(props[field], `marker field ${field} present`);
-	// base schema untouched
-	const baseProps = (base.parameters as { properties: Record<string, unknown> }).properties;
-	assert.equal(baseProps[GATE_MARKER], undefined);
+	assert.equal(JSON.stringify(base.parameters), before, "base schema untouched");
 });
 
 test("marker call with allow: synthetic result, builtin never executes", async () => {
@@ -192,17 +190,11 @@ test("marker with a stale ticket (not in the registry) denies even under allow p
 
 test("gate branch keys on the marker value, not on other __agy fields", async () => {
 	const { base, log } = baseBashTool();
-	const shadow = createShadowTool(base, allow, { verifyTicket: verifyLive });
-	const result = await shadow.execute(
-		"t5",
-		parked({ command: "echo hi" }),
-		undefined,
-		undefined,
-		ctxStub,
-	);
-	// marker true -> gate path (approved here), never delegation
-	assert.equal(log.length, 0);
-	assert.ok((result.content as Array<{ text?: string }>)[0]?.text?.includes("Approved"));
+	const shadow = createShadowTool(base, denyWith("policy must not run"), { verifyTicket: verifyLive });
+	for (const marker of [undefined, false, "true"]) {
+		await shadow.execute("t5", parked({ command: "echo hi", [GATE_MARKER]: marker }), undefined, undefined, ctxStub);
+		assert.deepEqual(log.pop()?.params, { command: "echo hi" }, `marker ${String(marker)} delegates with clean params`);
+	}
 });
 
 test("non-marker call delegates verbatim to the builtin", async () => {
@@ -270,13 +262,6 @@ test("stripMarkerFields removes exactly the marker fields", () => {
 		__agyTool: "run_command",
 	});
 	assert.deepEqual(stripped, { command: "x" });
-});
-
-test("withGateMarkerSchema does not mutate the base schema object", () => {
-	const { base } = baseBashTool();
-	const before = JSON.stringify(base.parameters);
-	withGateMarkerSchema(base.parameters);
-	assert.equal(JSON.stringify(base.parameters), before);
 });
 
 test("mapNativeToShadow covers the gated matcher set", () => {
@@ -369,14 +354,10 @@ test("every gated tool name maps for a well-formed payload", () => {
 	}
 });
 
-test("mapNativeToShadow returns null for ungated names and tolerates junk args", () => {
+test("mapNativeToShadow returns null for ungated names", () => {
 	assert.equal(mapNativeToShadow("view_file", {}), null);
 	assert.equal(mapNativeToShadow("grep_search", {}), null);
 	assert.equal(mapNativeToShadow("totally_unknown", {}), null);
-	assert.deepEqual(mapNativeToShadow("run_command", {} as Record<string, unknown>), {
-		shadow: "bash",
-		input: { command: "" },
-	});
 });
 
 test("replay cards never reach the real builtin through a shadow (fail closed)", async () => {

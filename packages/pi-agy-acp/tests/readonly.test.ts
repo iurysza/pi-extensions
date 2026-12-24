@@ -209,7 +209,8 @@ test("provider: readOnly on ACP refuses with the readOnly message", async () => 
 	await withEnvs({ AGY_READONLY: "1", AGY_MODE: "accept-edits" }, async () => {
 		const { opts, events } = await captureTurn();
 		assert.equal(opts, undefined);
-		assert.match(JSON.stringify(events), /readOnly cannot be enforced on provider turns/);
+		const refusals = JSON.stringify(events).match(/readOnly cannot be enforced on provider turns/g) ?? [];
+		assert.equal(refusals.length, 1, "the refusal finalizes exactly once");
 	});
 });
 
@@ -219,14 +220,6 @@ test("provider: readOnly wins over mode plan in the refusal message", async () =
 		const s = JSON.stringify(events);
 		assert.match(s, /readOnly cannot be enforced on provider turns/);
 		assert.doesNotMatch(s, /Plan mode cannot be enforced/);
-	});
-});
-
-test("provider: refusals finalize exactly once (single occurrence of the message)", async () => {
-	await withEnvs({ AGY_READONLY: "1", AGY_MODE: "accept-edits" }, async () => {
-		const { events } = await captureTurn();
-		const occurrences = (JSON.stringify(events).match(/readOnly cannot be enforced on provider turns/g) || []).length;
-		assert.equal(occurrences, 1, "the refusal text must appear exactly once in the stream");
 	});
 });
 

@@ -70,172 +70,90 @@ const stdinPayload = JSON.stringify({
 	conversationId: "conv-1",
 });
 
-test("hook execution: direct terminal deny from POST emits valid JSON object", async () => {
-	const port = await startStubServer((req, res) => {
-		if (req.method === "POST" && req.url === "/approval") {
-			res.writeHead(200, { "content-type": "application/json" });
-			res.end(JSON.stringify({ decision: "deny", reason: "tool not in matcher set" }));
-			return;
-		}
-		res.writeHead(404).end();
-	});
-
-	const script = hookScriptSource({ port, token: "test-token", deadlineMs: 5000 });
-	const { stdout, code } = await runHookScript(script, stdinPayload);
-
+/** Run the generated hook and parse its verdict. agy needs a JSON object on
+ *  stdout: a bare string scalar like "deny" fails the deepEqual below. */
+async function hookVerdict(port: number, deadlineMs = 5000): Promise<unknown> {
+	const { stdout, code } = await runHookScript(hookScriptSource({ port, token: "test-token", deadlineMs }), stdinPayload);
 	assert.equal(code, 0);
-	const parsed = JSON.parse(stdout.trim());
-	assert.equal(typeof parsed, "object");
-	assert.ok(parsed !== null && !Array.isArray(parsed));
-	assert.equal(parsed.decision, "deny");
-	assert.equal(parsed.reason, "tool not in matcher set");
-	// Crucial: stdout must not be a JSON string literal like '"deny"'
-	assert.notEqual(stdout.trim(), '"deny"');
-});
+	return JSON.parse(stdout);
+}
 
-test("hook execution: pending ticket followed by terminal deny from polling emits valid JSON object", async () => {
-	let pollCount = 0;
-	const port = await startStubServer((req, res) => {
-		if (req.method === "POST" && req.url === "/approval") {
-			res.writeHead(200, { "content-type": "application/json" });
-			res.end(JSON.stringify({ ticket: "ticket-deny-123" }));
-			return;
+/** Bridge stub: answers the POST with `post`, then each poll with the next
+ *  `polls` entry (the last one repeats). Rejects requests without the token. */
+function startBridge(post: unknown, polls: Array<{ status?: number; body: unknown }> = []): Promise<number> {
+	let poll = 0;
+	return startStubServer((req, res) => {
+		const reply = (status: number, body: unknown) => {
+			res.writeHead(status, { "content-type": "application/json" });
+			res.end(typeof body === "string" ? body : JSON.stringify(body));
+		};
+		if (req.headers["x-bridge-token"] !== "test-token") return reply(403, { error: "bad token" });
+		if (req.method === "POST" && req.url === "/approval") return reply(200, post);
+		if (req.method === "GET" && req.url === "/approval/ticket-1" && polls.length > 0) {
+			const next = polls[Math.min(poll++, polls.length - 1)];
+			return reply(next.status ?? 200, next.body);
 		}
-		if (req.method === "GET" && req.url === "/approval/ticket-deny-123") {
-			pollCount += 1;
-			res.writeHead(200, { "content-type": "application/json" });
-			if (pollCount === 1) {
-				res.end(JSON.stringify({ status: "pending" }));
-			} else {
-				res.end(JSON.stringify({ decision: "deny", reason: "no active antigravity turn" }));
-			}
-			return;
-		}
-		res.writeHead(404).end();
+		reply(404, { error: "not found" });
 	});
+}
 
-	const script = hookScriptSource({ port, token: "test-token", deadlineMs: 5000 });
-	const { stdout, code } = await runHookScript(script, stdinPayload);
+const ticket = { ticket: "ticket-1" };
+const pending = { body: { status: "pending" } };
 
-	assert.equal(code, 0);
-	const parsed = JSON.parse(stdout.trim());
-	assert.equal(typeof parsed, "object");
-	assert.ok(parsed !== null && !Array.isArray(parsed));
-	assert.equal(parsed.decision, "deny");
-	assert.equal(parsed.reason, "no active antigravity turn");
-	assert.notEqual(stdout.trim(), '"deny"');
-});
-
-test("hook execution: pending ticket followed by terminal allow from polling emits valid JSON object", async () => {
-	const port = await startStubServer((req, res) => {
-		if (req.method === "POST" && req.url === "/approval") {
-			res.writeHead(200, { "content-type": "application/json" });
-			res.end(JSON.stringify({ ticket: "ticket-allow-123" }));
-			return;
-		}
-		if (req.method === "GET" && req.url === "/approval/ticket-allow-123") {
-			res.writeHead(200, { "content-type": "application/json" });
-			res.end(JSON.stringify({ decision: "allow" }));
-			return;
-		}
-		res.writeHead(404).end();
+for (const c of [
+	{
+		name: "direct terminal deny from POST",
+		post: { decision: "deny", reason: "tool not in matcher set" },
+		expected: { decision: "deny", reason: "tool not in matcher set" },
+	},
+	{
+		name: "pending ticket, then terminal deny from polling",
+		post: ticket,
+		polls: [pending, { body: { decision: "deny", reason: "no active antigravity turn" } }],
+		expected: { decision: "deny", reason: "no active antigravity turn" },
+	},
+	{
+		name: "terminal allow from polling",
+		post: ticket,
+		polls: [{ body: { decision: "allow" } }],
+		expected: { decision: "allow" },
+	},
+	{
+		name: "404 unknown ticket during polling fails closed",
+		post: ticket,
+		polls: [{ status: 404, body: { error: "unknown ticket" } }],
+		expected: { decision: "deny", reason: "gate returned no decision" },
+	},
+	{
+		name: "malformed POST body fails closed",
+		post: "<html>not json</html>",
+		expected: { decision: "deny", reason: "approval gate unreachable (bridge down?)" },
+	},
+	{
+		name: "perpetually pending ticket fails closed at the deadline",
+		post: ticket,
+		polls: [pending],
+		// 700ms: generous headroom for the initial POST (the exact deadline
+		// reason requires the POST to complete inside the window) while the
+		// 500ms poll sleep still forces loop exit well under a second.
+		deadlineMs: 700,
+		expected: { decision: "deny", reason: "approval gate deadline exceeded" },
+	},
+]) {
+	test(`hook execution: ${c.name}`, async () => {
+		assert.deepEqual(await hookVerdict(await startBridge(c.post, c.polls), c.deadlineMs), c.expected);
 	});
+}
 
-	const script = hookScriptSource({ port, token: "test-token", deadlineMs: 5000 });
-	const { stdout, code } = await runHookScript(script, stdinPayload);
-
-	assert.equal(code, 0);
-	const parsed = JSON.parse(stdout.trim());
-	assert.equal(typeof parsed, "object");
-	assert.ok(parsed !== null && !Array.isArray(parsed));
-	assert.equal(parsed.decision, "allow");
-	assert.notEqual(stdout.trim(), '"allow"');
-});
-
-test("hook execution: 404 unknown ticket during polling falls back to fail-closed object", async () => {
-	const port = await startStubServer((req, res) => {
-		if (req.method === "POST" && req.url === "/approval") {
-			res.writeHead(200, { "content-type": "application/json" });
-			res.end(JSON.stringify({ ticket: "ticket-404" }));
-			return;
-		}
-		if (req.method === "GET" && req.url === "/approval/ticket-404") {
-			res.writeHead(404, { "content-type": "application/json" });
-			res.end(JSON.stringify({ error: "unknown ticket" }));
-			return;
-		}
-		res.writeHead(404).end();
-	});
-
-	const script = hookScriptSource({ port, token: "test-token", deadlineMs: 5000 });
-	const { stdout, code } = await runHookScript(script, stdinPayload);
-
-	assert.equal(code, 0);
-	const parsed = JSON.parse(stdout.trim());
-	assert.equal(typeof parsed, "object");
-	assert.equal(parsed.decision, "deny");
-	assert.equal(parsed.reason, "gate returned no decision");
-});
-
-test("hook execution: unreachable bridge emits fail-closed object", async () => {
+test("hook execution: unreachable bridge fails closed", async () => {
 	// Pick an inactive port by binding and immediately closing
 	const deadPort = await startStubServer((_req, res) => res.end());
 	await new Promise<void>((resolve) => server!.close(() => resolve()));
 	server = null;
-
-	const script = hookScriptSource({ port: deadPort, token: "test-token", deadlineMs: 5000 });
-	const { stdout, code } = await runHookScript(script, stdinPayload);
-
-	assert.equal(code, 0);
-	const parsed = JSON.parse(stdout.trim());
-	assert.equal(typeof parsed, "object");
-	assert.equal(parsed.decision, "deny");
-	assert.match(parsed.reason, /unreachable/);
-});
-
-test("hook execution: malformed POST body falls back to fail-closed object", async () => {
-	const port = await startStubServer((_req, res) => {
-		res.writeHead(200, { "content-type": "application/json" });
-		res.end("<html>not json</html>");
+	assert.deepEqual(await hookVerdict(deadPort), {
+		decision: "deny",
+		reason: "approval gate unreachable (bridge down?)",
 	});
-
-	const script = hookScriptSource({ port, token: "test-token", deadlineMs: 5000 });
-	const { stdout, code } = await runHookScript(script, stdinPayload);
-
-	assert.equal(code, 0);
-	const parsed = JSON.parse(stdout.trim());
-	assert.equal(typeof parsed, "object");
-	assert.ok(parsed !== null && !Array.isArray(parsed));
-	assert.equal(parsed.decision, "deny");
-});
-
-test("hook execution: deadline with perpetually pending ticket emits fail-closed object", async () => {
-	const port = await startStubServer((req, res) => {
-		if (req.method === "POST" && req.url === "/approval") {
-			res.writeHead(200, { "content-type": "application/json" });
-			res.end(JSON.stringify({ ticket: "ticket-never" }));
-			return;
-		}
-		if (req.method === "GET" && req.url === "/approval/ticket-never") {
-			res.writeHead(200, { "content-type": "application/json" });
-			res.end(JSON.stringify({ status: "pending" }));
-			return;
-		}
-		res.writeHead(404).end();
-	});
-
-	// 700ms: generous headroom for the initial POST (asserting the exact
-	// deadline reason requires the POST to complete inside the window) while
-	// the 500ms poll sleep still forces loop exit well under a second.
-	const script = hookScriptSource({ port, token: "test-token", deadlineMs: 700 });
-	const { stdout, code } = await runHookScript(script, stdinPayload);
-
-	assert.equal(code, 0);
-	const parsed = JSON.parse(stdout.trim());
-	assert.equal(typeof parsed, "object");
-	assert.ok(parsed !== null && !Array.isArray(parsed));
-	assert.equal(parsed.decision, "deny");
-	assert.equal(parsed.reason, "approval gate deadline exceeded");
 });
 
 test("hook source compiles as a classic script (no top-level await): Node 22.19 does not detect it", async () => {

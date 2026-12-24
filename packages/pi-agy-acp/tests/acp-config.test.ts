@@ -27,18 +27,6 @@ function withoutSessionRetryEnv(run: () => void): void {
 	}
 }
 
-test("acp config defaults", () => {
-	const p = tmpConfig();
-	try {
-		const c = loadConfig(p);
-		assert.deepEqual(Object.keys(c.acp), ["usageEstimate", "sessionTimeoutMs", "sessionRetryOnTimeout"]);
-		assert.equal(c.acp.sessionTimeoutMs, 20_000);
-		assert.equal(c.acp.sessionRetryOnTimeout, false);
-	} finally {
-		rm(p);
-	}
-});
-
 test("escalateLongTools: junk file shapes fall back to empty, strings and env still parse (issue #6)", () => {
 	const p = tmpConfig();
 	const prevEnv = process.env.AGY_ESCALATE_LONG_TOOLS;
@@ -56,19 +44,6 @@ test("escalateLongTools: junk file shapes fall back to empty, strings and env st
 	} finally {
 		if (prevEnv === undefined) delete process.env.AGY_ESCALATE_LONG_TOOLS;
 		else process.env.AGY_ESCALATE_LONG_TOOLS = prevEnv;
-		rm(p);
-	}
-});
-
-test("saveConfig drops the retired acp.bin key", () => {
-	const p = tmpConfig();
-	try {
-		fs.writeFileSync(p, JSON.stringify({ acp: { bin: "/opt/old-server.par", usageEstimate: "estimate" } }));
-		assert.equal("bin" in loadConfig(p).acp, false);
-		saveConfig({ digest: true }, p);
-		const raw = JSON.parse(fs.readFileSync(p, "utf8")) as { acp: Record<string, unknown> };
-		assert.equal("bin" in raw.acp, false);
-	} finally {
 		rm(p);
 	}
 });

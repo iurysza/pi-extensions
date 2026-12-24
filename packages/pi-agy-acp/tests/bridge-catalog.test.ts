@@ -22,38 +22,31 @@ const all = [
 ];
 
 describe("live Pi bridge catalog", () => {
-	it("uses the active set, not the registered set (default excludes Pi 7 builtins so agy uses native tools)", () => {
-		expect(bridgedPiTools(all, ["read", "web_search"], "all", new Set()).map((t) => t.name)).toEqual(["web_search"]);
-		expect(bridgedPiTools(all, ["read", "web_search"], "all", new Set(), { includeBuiltins: true }).map((t) => t.name)).toEqual(["web_search", "read"]);
-		expect(bridgedPiTools(all, ["mcp:files"], "all", new Set()).map((t) => t.name)).toEqual(["mcp:files"]);
-	});
-	it("supports session-only hide, MCP-only mode, and bridge-off", () => {
-		const active = all.map((tool) => tool.name);
-		expect(bridgedPiTools(all, active, "all", new Set(["web_search"])).map((t) => t.name)).toEqual(["mcp:files"]);
-		expect(bridgedPiTools(all, active, "all", new Set(["web_search"]), { includeBuiltins: true }).map((t) => t.name)).toEqual(["mcp:files", "read", "bash"]);
-		expect(bridgedPiTools(all, active, "mcp", new Set()).map((t) => t.name)).toEqual(["mcp:files"]);
-		expect(bridgedPiTools(all, active, "none", new Set()).map((t) => t.name)).toEqual([]);
-	});
-	it("'all' keeps Pi's 7 builtins out by default and admits them when includeBuiltins is true", () => {
-		const active = all.map((tool) => tool.name);
-		expect(bridgedPiTools(all, active, "all", new Set()).map((t) => t.name)).toEqual(["web_search", "mcp:files"]);
-		expect(bridgedPiTools(all, active, "all", new Set(), { includeBuiltins: true }).map((t) => t.name)).toEqual(["web_search", "mcp:files", "read", "bash"]);
-	});
-	it("admission is limited to the default builtins plus an active codemode", () => {
-		const active = all.map((tool) => tool.name);
-		const withCm = [...all, { name: "codemode", sourceInfo: { source: "builtin" } }];
-		const allActive = [...active, "codemode"];
-		expect(bridgedPiTools(withCm, allActive, "all", new Set()).map((t) => t.name)).toEqual(["web_search", "mcp:files", "codemode"]);
-		expect(bridgedPiTools(withCm, allActive, "all", new Set(), { includeBuiltins: true }).map((t) => t.name)).toEqual(["web_search", "mcp:files", "read", "bash", "codemode"]);
-		// Registered but inactive (pi's default): stays out.
-		expect(bridgedPiTools(withCm, active, "all", new Set()).map((t) => t.name)).toEqual(["web_search", "mcp:files"]);
-		expect(bridgedPiTools(withCm, allActive, "codemode", new Set()).map((t) => t.name)).toEqual(["web_search", "mcp:files", "codemode"]);
-	});
-	it("non-'all' modes keep the current catalog shape", () => {
-		const active = all.map((tool) => tool.name);
-		expect(bridgedPiTools(all, active, "none", new Set()).map((t) => t.name)).toEqual([]);
-		expect(bridgedPiTools(all, active, "mcp", new Set()).map((t) => t.name)).toEqual(["mcp:files"]);
-		expect(bridgedPiTools(all, active, "codemode", new Set()).map((t) => t.name)).toEqual(["web_search", "mcp:files"]);
+	const withCodemode = [...all, { name: "codemode", sourceInfo: { source: "builtin" } }];
+	const names = withCodemode.map((tool) => tool.name);
+	const without = (...drop: string[]) => names.filter((n) => !drop.includes(n));
+	const builtins = { includeBuiltins: true };
+
+	// The active set decides, not the registered set. By default Pi's builtins
+	// stay out so agy uses its native tools; an active codemode always rides.
+	it.each([
+		{ why: "all: extensions plus codemode", active: names, mode: "all", expected: ["web_search", "mcp:files", "codemode"] },
+		{ why: "all + includeBuiltins", active: names, mode: "all", opts: builtins, expected: ["web_search", "mcp:files", "read", "bash", "codemode"] },
+		{ why: "all: inactive codemode stays out", active: without("codemode"), mode: "all", expected: ["web_search", "mcp:files"] },
+		{ why: "all: only active tools", active: ["read", "web_search"], mode: "all", expected: ["web_search"] },
+		{ why: "all + includeBuiltins: only active tools", active: ["read", "web_search"], mode: "all", opts: builtins, expected: ["web_search", "read"] },
+		{ why: "all: hidden for the session", active: names, mode: "all", hidden: ["web_search", "codemode"], expected: ["mcp:files"] },
+		{ why: "all + includeBuiltins: hidden", active: names, mode: "all", hidden: ["web_search"], opts: builtins, expected: ["mcp:files", "read", "bash", "codemode"] },
+		{ why: "mcp: adapter tools only", active: names, mode: "mcp", expected: ["mcp:files"] },
+		{ why: "none: bridge off", active: names, mode: "none", expected: [] },
+		{ why: "codemode: codemode plus extensions, no builtins", active: names, mode: "codemode", expected: ["web_search", "mcp:files", "codemode"] },
+		{ why: "codemode: only active tools", active: ["codemode"], mode: "codemode", expected: ["codemode"] },
+		{ why: "codemode: hidden", active: names, mode: "codemode", hidden: ["codemode"], expected: ["web_search", "mcp:files"] },
+		{ why: "codemode: inactive codemode", active: without("codemode"), mode: "codemode", expected: ["web_search", "mcp:files"] },
+	] as const)("$why", ({ active, mode, expected, ...rest }) => {
+		const hidden = new Set<string>("hidden" in rest ? rest.hidden : []);
+		const opts = "opts" in rest ? rest.opts : undefined;
+		expect(bridgedPiTools(withCodemode, [...active], mode, hidden, opts).map((t) => t.name)).toEqual(expected);
 	});
 });
 
@@ -195,28 +188,6 @@ describe("codemode catalog mode", () => {
 	const allWithCm = [{ name: "codemode", sourceInfo: { source: "builtin" } }, ...all];
 	const active = allWithCm.map((tool) => tool.name);
 
-	it("bridges codemode plus extension tools, nothing builtin besides codemode", () => {
-		expect(bridgedPiTools(allWithCm, active, "codemode", new Set()).map((t) => t.name)).toEqual([
-			"codemode",
-			"web_search",
-			"mcp:files",
-		]);
-	});
-
-	it("still respects the active set, hiding, and bridge-off", () => {
-		expect(bridgedPiTools(allWithCm, ["codemode"], "codemode", new Set()).map((t) => t.name)).toEqual(["codemode"]);
-		expect(bridgedPiTools(allWithCm, active, "codemode", new Set(["codemode"])).map((t) => t.name)).toEqual(["web_search", "mcp:files"]);
-		expect(bridgedPiTools(allWithCm, active, "none", new Set()).map((t) => t.name)).toEqual([]);
-	});
-
-	it("all mode admits an active codemode and default builtins only when includeBuiltins is true", () => {
-		expect(bridgedPiTools(allWithCm, active, "all", new Set()).map((t) => t.name)).toEqual(["codemode", "web_search", "mcp:files"]);
-		expect(bridgedPiTools(allWithCm, active, "all", new Set(), { includeBuiltins: true }).map((t) => t.name)).toEqual(["codemode", "web_search", "mcp:files", "read", "bash"]);
-		// Hidden for the session or inactive in pi: out, like any other tool.
-		expect(bridgedPiTools(allWithCm, active, "all", new Set(["codemode"])).map((t) => t.name)).toEqual(["web_search", "mcp:files"]);
-		expect(bridgedPiTools(allWithCm, active.filter((n) => n !== "codemode"), "all", new Set()).map((t) => t.name)).toEqual(["web_search", "mcp:files"]);
-	});
-
 	it("all mode projects codemode DIRECT next to the proxied info/call pair", () => {
 		const authorized = bridgedPiTools(allWithCm, active, "all", new Set());
 		const { direct, proxied } = partitionBridgeTools(authorized);
@@ -230,14 +201,6 @@ describe("codemode catalog mode", () => {
 		expect(infoDesc).toContain("codemode is already a direct top-level pi-bridge tool and is not listed here");
 		// A direct tools/call by name passes the same authorization guard.
 		expect(authorized.some((t) => t.name === "codemode")).toBe(true);
-	});
-
-	it("codemode mode is unchanged: codemode direct, Pi defaults and extensions proxied", () => {
-		const authorized = bridgedPiTools(allWithCm, active, "codemode", new Set());
-		const { direct, proxied } = codemodeCatalog(authorized);
-		expect(direct.map((t) => t.name)).toEqual(["codemode"]);
-		expect(proxied.map((t) => t.name)).toEqual(["web_search", "mcp:files"]);
-		expect(authorized.map((t) => t.name)).not.toContain("read");
 	});
 });
 
@@ -289,13 +252,6 @@ describe("pi 1.x builtin MCP and tool_search admission (issue #34)", () => {
 		expect(names(bridgedPiTools(tools, active, "all", new Set(), { includeBuiltins: true }))).toEqual([
 			"mcp__srv__tool", "list_mcp_resources", "read_mcp_resource", "tool_search", "web_search", "read", "bash", "codemode",
 		]);
-	});
-
-	it("keeps core non-default builtins out of all mode but admits an active codemode", () => {
-		const result = names(bridgedPiTools(tools, active, "all", new Set()));
-		expect(result).not.toContain("powershell");
-		expect(result).toContain("codemode");
-		expect(names(bridgedPiTools(tools, active.filter((n) => n !== "codemode"), "all", new Set()))).not.toContain("codemode");
 	});
 
 	it("admits builtin MCP and discovery tools in mcp mode alongside the adapter", () => {

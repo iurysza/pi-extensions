@@ -145,18 +145,19 @@ test("resetLabel: same-day clock, other-day date, invalid empty", () => {
 
 // --- formatAgyQuotaReport ----------------------------------------------------
 
-test("formatAgyQuotaReport: 5h before weekly, percent and reset rendered", () => {
-	const report = parseAgyUsageJson(REAL_PAYLOAD);
-	const out = formatAgyQuotaReport(report, new Date(2026, 8, 24, 15, 0));
-	assert.match(out, /Antigravity quota/);
-	// Within each group the 5h line must precede the weekly line.
-	for (const groupLine of out.split("\n").filter((l) => l && !l.startsWith(" "))) {
-		const start = out.indexOf(groupLine);
-		const five = out.indexOf("Five Hour", start);
-		const weekly = out.indexOf("Weekly Limit", start);
-		if (five !== -1 && weekly !== -1) assert.ok(five < weekly);
-	}
-	assert.match(out, /90%/);
+test("formatAgyQuotaReport: 5h before weekly in every group, percent and reset rendered", () => {
+	const out = formatAgyQuotaReport(parseAgyUsageJson(REAL_PAYLOAD), new Date(2026, 8, 24, 15, 0));
+	// Reset clocks are local time, so only their presence is asserted here.
+	const lines = out.split("\n").filter(Boolean).map((l) => l.replace(/resets .*/, "resets"));
+	const full = "█".repeat(20);
+	assert.deepEqual(lines.slice(1), [
+		"Gemini Models",
+		`  Five Hour Limit Remaining: ${full} 100% · resets`,
+		`  Weekly Limit Remaining: ${"█".repeat(18)}░░ 90% · resets`,
+		"Claude and GPT models",
+		`  Five Hour Limit Remaining: ${full} 100% · resets`,
+		`  Weekly Limit Remaining: ${full} 100% · resets`,
+	]);
 });
 
 // --- fetchAgyQuota -----------------------------------------------------------

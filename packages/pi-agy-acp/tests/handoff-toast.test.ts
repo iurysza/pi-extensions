@@ -8,36 +8,24 @@ import { handoffToast } from "../src/handoff-toast.js";
 // conversation and the digest re-delivers pi-side context into it. Every
 // other shape stays silent.
 
-test("handoff toast: unbound bridge model with digest on announces the handoff", () => {
-	assert.equal(
-		handoffToast({ api: "agy-bridge", digestEnabled: true, bound: false, hasContext: true, source: "set" }),
-		"handoff context will ship to the new agy conversation",
-	);
-	assert.equal(
-		handoffToast({ api: "agy-bridge", digestEnabled: true, bound: false, hasContext: true, source: "cycle" }),
-		"handoff context will ship to the new agy conversation",
-	);
+const announces = { api: "agy-bridge", digestEnabled: true, bound: false, hasContext: true, source: "set" } as const;
+
+test("handoff toast: an unbound bridge model with digest on announces the handoff", () => {
+	assert.match(handoffToast(announces) ?? "", /handoff context/);
+	assert.match(handoffToast({ ...announces, source: "cycle" }) ?? "", /handoff context/);
 });
 
-test("handoff toast: non-bridge models stay silent", () => {
-	assert.equal(handoffToast({ api: "anthropic-messages", digestEnabled: true, bound: false, hasContext: true, source: "set" }), null);
-	assert.equal(handoffToast({ api: undefined, digestEnabled: true, bound: false, hasContext: true, source: "set" }), null);
-});
-
-test("handoff toast: digest off would make the message a lie, so it stays silent", () => {
-	assert.equal(handoffToast({ api: "agy-bridge", digestEnabled: false, bound: false, hasContext: true, source: "set" }), null);
-});
-
-test("handoff toast: a bound conversation continues as-is, no announcement", () => {
-	assert.equal(handoffToast({ api: "agy-bridge", digestEnabled: true, bound: true, hasContext: true, source: "set" }), null);
-});
-
-test("handoff toast: an empty session has nothing to hand off, stays silent", () => {
-	assert.equal(handoffToast({ api: "agy-bridge", digestEnabled: true, bound: false, hasContext: false, source: "set" }), null);
-});
-
-test("handoff toast: session restore is not a switch, stays silent", () => {
-	assert.equal(handoffToast({ api: "agy-bridge", digestEnabled: true, bound: false, hasContext: true, source: "restore" }), null);
+test("handoff toast: every other shape stays silent", () => {
+	for (const [why, change] of [
+		["non-bridge model", { api: "anthropic-messages" }],
+		["no model api", { api: undefined }],
+		["digest off would make the message a lie", { digestEnabled: false }],
+		["a bound conversation continues as-is", { bound: true }],
+		["an empty session has nothing to hand off", { hasContext: false }],
+		["session restore is not a switch", { source: "restore" }],
+	] as const) {
+		assert.equal(handoffToast({ ...announces, ...change }), null, why);
+	}
 });
 
 // The handler reproduces the provider's binding key from ctx data; these pin

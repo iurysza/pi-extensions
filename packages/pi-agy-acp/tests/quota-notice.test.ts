@@ -20,58 +20,36 @@ function errorOf(errorMessage: string): AssistantMessage {
 	return { stopReason: "error", errorMessage } as AssistantMessage;
 }
 
-test("detectQuotaNotice: exact issue notice with reset interval", () => {
-	const notice = detectQuotaNotice(ISSUE_NOTICE);
-	assert.ok(notice);
-	assert.equal(notice.resetsIn, "153h38m14s");
+test("detectQuotaNotice: recognizes notices and parses the reset interval", () => {
+	for (const [text, resetsIn] of [
+		[ISSUE_NOTICE, "153h38m14s"],
+		[`\n ${ISSUE_NOTICE} \n`, "153h38m14s"],
+		["⚠ Quota exhausted. Resets in 2h5s", "2h5s"],
+		["Daily quota reached for this model. Try again tomorrow.", undefined],
+	] as const) {
+		const notice = detectQuotaNotice(text);
+		assert.ok(notice, text);
+		assert.equal(notice.resetsIn, resetsIn, text);
+	}
 });
 
-test("detectQuotaNotice: leading emoji and surrounding whitespace", () => {
-	const notice = detectQuotaNotice(`\n ${ISSUE_NOTICE} \n`);
-	assert.ok(notice);
-	assert.equal(notice.resetsIn, "153h38m14s");
+test("detectQuotaNotice: real answers and empty responses do not match", () => {
+	for (const text of [
+		// A long answer that ends in notice wording.
+		`${"Your account quota resets daily. ".repeat(30)}⚠ Individual quota reached. Resets in 153h38m14s`,
+		"The quota resets every week; here is how to check it.",
+		"",
+		"   \n",
+	]) {
+		assert.equal(detectQuotaNotice(text), undefined, text.slice(0, 40));
+	}
 });
 
-test("detectQuotaNotice: variant tier copy without reset clause", () => {
-	const notice = detectQuotaNotice("Daily quota reached for this model. Try again tomorrow.");
-	assert.ok(notice);
-	assert.equal(notice.resetsIn, undefined);
-});
-
-test("detectQuotaNotice: short reset forms parse", () => {
-	assert.equal(detectQuotaNotice("⚠ Quota exhausted. Resets in 2h5s")?.resetsIn, "2h5s");
-});
-
-test("detectQuotaNotice: long answer mentioning quota does not match", () => {
-	const body = `${"Your account quota resets daily. ".repeat(30)}⚠ Individual quota reached. Resets in 153h38m14s`;
-	assert.equal(detectQuotaNotice(body), undefined);
-});
-
-test("detectQuotaNotice: mid-sentence quota mention does not match", () => {
-	assert.equal(detectQuotaNotice("The quota resets every week; here is how to check it."), undefined);
-});
-
-test("detectQuotaNotice: empty response", () => {
-	assert.equal(detectQuotaNotice(""), undefined);
-	assert.equal(detectQuotaNotice("   \n"), undefined);
-});
-
-test("quotaErrorMessage: satisfies pi's retryable classifier", () => {
-	const notice = detectQuotaNotice(ISSUE_NOTICE);
-	assert.ok(notice);
-	assert.equal(isRetryableAssistantError(errorOf(quotaErrorMessage(notice))), true);
-});
-
-test("quotaErrorMessage: keeps the reset interval in the message", () => {
-	const notice = detectQuotaNotice(ISSUE_NOTICE);
-	assert.ok(notice);
-	assert.match(quotaErrorMessage(notice), /153h38m14s/);
-});
-
-test("quotaErrorMessage: omits the reset clause when absent", () => {
-	const notice = detectQuotaNotice("Daily quota reached.");
-	assert.ok(notice);
-	const message = quotaErrorMessage(notice);
-	assert.equal(isRetryableAssistantError(errorOf(message)), true);
-	assert.equal(message.includes("resets in"), false);
+test("quotaErrorMessage: satisfies pi's retryable classifier, with or without a reset interval", () => {
+	const timed = quotaErrorMessage(detectQuotaNotice(ISSUE_NOTICE)!);
+	assert.equal(isRetryableAssistantError(errorOf(timed)), true);
+	assert.match(timed, /153h38m14s/);
+	const untimed = quotaErrorMessage(detectQuotaNotice("Daily quota reached.")!);
+	assert.equal(isRetryableAssistantError(errorOf(untimed)), true);
+	assert.doesNotMatch(untimed, /resets in/);
 });

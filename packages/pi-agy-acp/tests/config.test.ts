@@ -51,19 +51,10 @@ function stubTTY(value: boolean | undefined, run: () => void): void {
 	}
 }
 
-test("config: defaults select the full bridge surface", () => {
+test("config: bridgeTools defaults to the full surface and round-trips through load/save", () => {
 	const p = tmpConfig();
 	try {
-		const c = loadConfig(p);
-		assert.equal(c.bridgeTools, "all");
-	} finally {
-		fs.rmSync(path.dirname(p), { recursive: true, force: true });
-	}
-});
-
-test("config: bridgeTools round-trips through load/save", () => {
-	const p = tmpConfig();
-	try {
+		assert.equal(loadConfig(p).bridgeTools, "all");
 		for (const surface of ["all", "mcp", "none", "codemode"] as const) {
 			saveConfig({ bridgeTools: surface }, p);
 			assert.equal(loadConfig(p).bridgeTools, surface);
@@ -113,29 +104,20 @@ test("config: invalid bridgeTools value falls back to the default surface", () =
 	}
 });
 
-test("config: digest defaults on (self-gating) and round-trips through load/save", () => {
-	const p = tmpConfig();
-	try {
-		assert.equal(loadConfig(p).digest, true);
-		saveConfig({ digest: false }, p);
-		assert.equal(loadConfig(p).digest, false);
-		saveConfig({ mode: "plan" }, p);
-		assert.equal(loadConfig(p).digest, false);
-	} finally {
-		fs.rmSync(path.dirname(p), { recursive: true, force: true });
-	}
-});
-
-test("config: systemPrompt defaults on and round-trips through load/save", () => {
-	const p = tmpConfig();
-	try {
-		assert.equal(loadConfig(p).systemPrompt, true);
-		saveConfig({ systemPrompt: false }, p);
-		assert.equal(loadConfig(p).systemPrompt, false);
-		saveConfig({ mode: "plan" }, p);
-		assert.equal(loadConfig(p).systemPrompt, false);
-	} finally {
-		fs.rmSync(path.dirname(p), { recursive: true, force: true });
+test("config: digest and systemPrompt default on, round-trip and survive unrelated saves", () => {
+	for (const key of ["digest", "systemPrompt"] as const) {
+		const p = tmpConfig();
+		try {
+			withoutAgyEnvs(() => {
+				assert.equal(loadConfig(p)[key], true, key);
+				saveConfig({ [key]: false }, p);
+				assert.equal(loadConfig(p)[key], false, key);
+				saveConfig({ mode: "plan" }, p);
+				assert.equal(loadConfig(p)[key], false, key);
+			});
+		} finally {
+			fs.rmSync(path.dirname(p), { recursive: true, force: true });
+		}
 	}
 });
 
@@ -145,27 +127,32 @@ test("config: systemPrompt defaults on and round-trips through load/save", () =>
 // option the user tried to disable. Strings now parse; junk falls back to
 // the per-key default and surfaces a parse warning (surfaced by /agy doctor).
 
-test("config: string booleans parse per the /agy vocabulary (issue #23)", () => {
+test("config: booleans parse per the /agy vocabulary, JSON 0/1 included (issue #23)", () => {
 	const p = tmpConfig();
 	try {
 		withoutAgyEnvs(() => {
-			fs.writeFileSync(
-				p,
-				JSON.stringify({
-					digest: "false",
-					systemPrompt: "0",
-					skipPermissions: "false",
-					readOnly: "off",
-					acp: { sessionRetryOnTimeout: "on" },
-				}),
-			);
-			const c = loadConfig(p);
-			assert.equal(c.digest, false);
-			assert.equal(c.systemPrompt, false);
-			assert.equal(c.skipPermissions, false);
-			assert.equal(c.readOnly, false);
-			assert.equal(c.acp.sessionRetryOnTimeout, true);
-			assert.equal(c.parseWarnings, undefined);
+			for (const [on, off] of [["on", "off"], ["true", "false"], ["1", "0"], [1, 0]]) {
+				// Each value is the opposite of its key's default, so a parser that
+				// ignored the file would fail.
+				fs.writeFileSync(
+					p,
+					JSON.stringify({ digest: off, systemPrompt: off, skipPermissions: on, acp: { sessionRetryOnTimeout: on } }),
+				);
+				let c = loadConfig(p);
+				assert.deepEqual(
+					[c.digest, c.systemPrompt, c.skipPermissions, c.acp.sessionRetryOnTimeout, c.parseWarnings],
+					[false, false, true, true, undefined],
+					`${JSON.stringify(on)} / ${JSON.stringify(off)}`,
+				);
+				// The issue #23 shape: a truthy "off" string must not enable an option.
+				fs.writeFileSync(p, JSON.stringify({ digest: on, skipPermissions: off, acp: { sessionRetryOnTimeout: off } }));
+				c = loadConfig(p);
+				assert.deepEqual(
+					[c.digest, c.skipPermissions, c.acp.sessionRetryOnTimeout, c.parseWarnings],
+					[true, false, false, undefined],
+					`${JSON.stringify(on)} / ${JSON.stringify(off)}`,
+				);
+			}
 		});
 	} finally {
 		fs.rmSync(path.dirname(p), { recursive: true, force: true });
@@ -179,6 +166,7 @@ test("config: boolean junk falls back to the per-key default with a parse warnin
 			// Per-key defaults: skipPermissions false, digest true, systemPrompt true.
 			const cases: Array<[string, unknown, boolean]> = [
 				["skipPermissions", "maybe", false],
+				["skipPermissions", 2, false],
 				["digest", 7, true],
 				["digest", "", true],
 				["systemPrompt", [], true],
@@ -189,31 +177,15 @@ test("config: boolean junk falls back to the per-key default with a parse warnin
 				assert.equal(c[key as "digest"], expectedDefault, `${key} must fall back to its default`);
 				assert.ok(c.parseWarnings?.some((w) => w.includes(key)), `${key} junk must warn`);
 			}
+			fs.writeFileSync(p, JSON.stringify({ acp: { sessionRetryOnTimeout: "junk" } }));
+			const nested = loadConfig(p);
+			assert.equal(nested.acp.sessionRetryOnTimeout, false);
+			assert.ok(nested.parseWarnings?.some((w) => w.includes("acp.sessionRetryOnTimeout")));
 			// null is absent-like: falls back silently, no warning.
 			fs.writeFileSync(p, JSON.stringify({ digest: null }));
 			const c = loadConfig(p);
 			assert.equal(c.digest, true);
 			assert.equal(c.parseWarnings, undefined);
-		});
-	} finally {
-		fs.rmSync(path.dirname(p), { recursive: true, force: true });
-	}
-});
-
-test("config: acp.sessionRetryOnTimeout accepts string booleans (issue #23)", () => {
-	const p = tmpConfig();
-	try {
-		withoutAgyEnvs(() => {
-			fs.writeFileSync(p, JSON.stringify({ acp: { sessionRetryOnTimeout: "on" } }));
-			assert.equal(loadConfig(p).acp.sessionRetryOnTimeout, true);
-			fs.writeFileSync(p, JSON.stringify({ acp: { sessionRetryOnTimeout: "1" } }));
-			assert.equal(loadConfig(p).acp.sessionRetryOnTimeout, true);
-			fs.writeFileSync(p, JSON.stringify({ acp: { sessionRetryOnTimeout: "false" } }));
-			assert.equal(loadConfig(p).acp.sessionRetryOnTimeout, false);
-			fs.writeFileSync(p, JSON.stringify({ acp: { sessionRetryOnTimeout: "junk" } }));
-			const c = loadConfig(p);
-			assert.equal(c.acp.sessionRetryOnTimeout, false);
-			assert.ok(c.parseWarnings?.some((w) => w.includes("acp.sessionRetryOnTimeout")));
 		});
 	} finally {
 		fs.rmSync(path.dirname(p), { recursive: true, force: true });
@@ -289,24 +261,11 @@ test("config: turn caps default TTY-aware (headless 20m) and round-trip", () => 
 			assert.equal(c.turnTimeoutMin, 20);
 			assert.equal(c.inactivityTimeoutMin, 5);
 		});
+		stubTTY(true, () => assert.equal(loadConfig(p).turnTimeoutMin, 0, "no cap when someone is watching"));
 		saveConfig({ turnTimeoutMin: 45, inactivityTimeoutMin: 0 }, p);
 		const next = loadConfig(p);
 		assert.equal(next.turnTimeoutMin, 45);
 		assert.equal(next.inactivityTimeoutMin, 0);
-	} finally {
-		if (prev === undefined) delete process.env.AGY_TURN_TIMEOUT_MIN;
-		else process.env.AGY_TURN_TIMEOUT_MIN = prev;
-		fs.rmSync(path.dirname(p), { recursive: true, force: true });
-	}
-});
-
-test("config: turn cap defaults to 0 when stdout is a TTY", () => {
-	const p = tmpConfig();
-	const prev = process.env.AGY_TURN_TIMEOUT_MIN;
-	try {
-		delete process.env.AGY_TURN_TIMEOUT_MIN;
-		stubTTY(true, () => assert.equal(loadConfig(p).turnTimeoutMin, 0));
-		stubTTY(false, () => assert.equal(loadConfig(p).turnTimeoutMin, 20));
 	} finally {
 		if (prev === undefined) delete process.env.AGY_TURN_TIMEOUT_MIN;
 		else process.env.AGY_TURN_TIMEOUT_MIN = prev;
@@ -322,28 +281,12 @@ test("config: turn cap sanity range 1-1440; out-of-range falls back to the TTY-a
 		stubTTY(false, () => {
 			saveConfig({ turnTimeoutMin: 1440 }, p);
 			assert.equal(loadConfig(p).turnTimeoutMin, 1440);
-			saveConfig({ turnTimeoutMin: 1441 }, p);
-			assert.equal(loadConfig(p).turnTimeoutMin, 20);
-			saveConfig({ turnTimeoutMin: 0.5 }, p);
-			assert.equal(loadConfig(p).turnTimeoutMin, 20);
-		});
-	} finally {
-		if (prev === undefined) delete process.env.AGY_TURN_TIMEOUT_MIN;
-		else process.env.AGY_TURN_TIMEOUT_MIN = prev;
-		fs.rmSync(path.dirname(p), { recursive: true, force: true });
-	}
-});
-
-test("config: invalid turn cap values fall back to the defaults, 0 stays disabled", () => {
-	const p = tmpConfig();
-	const prev = process.env.AGY_TURN_TIMEOUT_MIN;
-	try {
-		delete process.env.AGY_TURN_TIMEOUT_MIN;
-		stubTTY(false, () => {
-			saveConfig({ turnTimeoutMin: -3, inactivityTimeoutMin: "abc" as never }, p);
-			const c = loadConfig(p);
-			assert.equal(c.turnTimeoutMin, 20);
-			assert.equal(c.inactivityTimeoutMin, 5);
+			for (const bad of [1441, 0.5, -3]) {
+				saveConfig({ turnTimeoutMin: bad }, p);
+				assert.equal(loadConfig(p).turnTimeoutMin, 20, String(bad));
+			}
+			saveConfig({ inactivityTimeoutMin: "abc" as never }, p);
+			assert.equal(loadConfig(p).inactivityTimeoutMin, 5);
 		});
 	} finally {
 		if (prev === undefined) delete process.env.AGY_TURN_TIMEOUT_MIN;
@@ -367,33 +310,6 @@ test("config: AGY_TURN_TIMEOUT_MIN env overrides the file, 0 disables", () => {
 	} finally {
 		if (prev === undefined) delete process.env.AGY_TURN_TIMEOUT_MIN;
 		else process.env.AGY_TURN_TIMEOUT_MIN = prev;
-		fs.rmSync(path.dirname(p), { recursive: true, force: true });
-	}
-});
-
-test("config: string booleans take the /agy vocabulary, JSON numbers 0/1 count (issue #23)", () => {
-	const p = tmpConfig();
-	try {
-		withoutAgyEnvs(() => {
-			fs.writeFileSync(p, JSON.stringify({ skipPermissions: "off", digest: "on", systemPrompt: "0" }));
-			const c = loadConfig(p);
-			assert.equal(c.skipPermissions, false);
-			assert.equal(c.digest, true);
-			assert.equal(c.systemPrompt, false);
-			assert.equal(c.parseWarnings, undefined);
-
-			fs.writeFileSync(p, JSON.stringify({ skipPermissions: 0, digest: 1 }));
-			const n = loadConfig(p);
-			assert.equal(n.skipPermissions, false);
-			assert.equal(n.digest, true);
-			assert.equal(n.parseWarnings, undefined);
-
-			fs.writeFileSync(p, JSON.stringify({ skipPermissions: 2 }));
-			const junk = loadConfig(p);
-			assert.equal(junk.skipPermissions, false, "junk numbers fall back to the safe default");
-			assert.ok(junk.parseWarnings?.some((w) => w.includes("skipPermissions")), "junk number warns");
-		});
-	} finally {
 		fs.rmSync(path.dirname(p), { recursive: true, force: true });
 	}
 });

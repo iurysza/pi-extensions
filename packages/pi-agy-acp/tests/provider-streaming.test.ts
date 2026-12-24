@@ -2,7 +2,7 @@
 // fake driver (no agy spawn, no network) and asserts how the provider
 // translates pi's options.reasoning into the agy --effort tier: forwarded
 // for effort-driven bases, clamped to the base's supported tiers, omitted
-// for fixed-thinking models. toAgyEffort itself is pinned by a pure unit test.
+// for fixed-thinking models. toAgyEffort itself is pinned in models.test.ts.
 //
 // The legacy provider event-mapping tests (close-on-switch, tool labels,
 // empty turn) died with the legacy-sqlite engine.
@@ -24,7 +24,6 @@ import {
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import { ToolRoundTrips, consumeActivity, createStreamSimple, sessionKey, type NativeDisplayEvent } from "../src/provider.js";
-import { toAgyEffort } from "../src/models.js";
 import { TurnDiffContext } from "../src/diff-render.js";
 import { SessionStore } from "../src/sessions.js";
 import type { TurnDriver, DriverTurnRequest } from "../src/driver-types.js";
@@ -114,22 +113,6 @@ async function captureTurn(
 	for await (const ev of stream) void ev;
 	return seen.opts;
 }
-
-test("toAgyEffort maps pi levels onto the base's supported tiers (clamped)", () => {
-	const flash = ["low", "medium", "high"] as const;
-	const pro = ["low", "high"] as const;
-	assert.equal(toAgyEffort("low", flash), "low");
-	assert.equal(toAgyEffort("medium", flash), "medium");
-	assert.equal(toAgyEffort("high", flash), "high");
-	assert.equal(toAgyEffort("minimal", flash), "low");
-	// Pro has no medium -> clamp up to nearest available (high).
-	assert.equal(toAgyEffort("medium", pro), "high");
-	assert.equal(toAgyEffort("low", pro), "low");
-	assert.equal(toAgyEffort("high", pro), "high");
-	// No level -> default to the cheapest available tier.
-	assert.equal(toAgyEffort(undefined, flash), "low");
-	assert.equal(toAgyEffort(undefined, pro), "low");
-});
 
 test("streamSimple forwards image blocks from the user message to the driver", async () => {
 	const seen: { opts?: DriverTurnRequest } = {};

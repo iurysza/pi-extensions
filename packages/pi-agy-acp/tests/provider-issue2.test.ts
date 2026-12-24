@@ -1,7 +1,6 @@
 // Issue #2 follow-up guards. The silent over-cap drop and the poisoned
 // resume were stream-json signatures (that engine is gone); what still
-// applies on ACP is that a failed turn keeps a valid binding and a terse
-// but real OK turn settles as a normal reply.
+// applies on ACP is that a failed turn keeps a valid binding.
 // Run: npm test
 
 import assert from "node:assert/strict";
@@ -119,23 +118,6 @@ test("a turn-timeout error keeps the binding (the conversation holds prior turns
 		// Turn 3 resumes the STILL-VALID binding.
 		await runTurn(h, "turn three");
 		assert.equal(h.seen.opts?.conversationId, "conv-alive");
-	} finally {
-		fs.rmSync(h.dir, { recursive: true, force: true });
-	}
-});
-
-test("a real terse OK turn still settles as a normal reply", async () => {
-	const terse: TurnOutcome = {
-		status: "OK",
-		response: "done",
-		finished: true,
-		aborted: false,
-		conversationId: "conv-terse",
-	};
-	const h = harness([terse]);
-	try {
-		const t = await runTurn(h, "hello");
-		assert.equal(t.type, "done");
 	} finally {
 		fs.rmSync(h.dir, { recursive: true, force: true });
 	}

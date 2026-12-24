@@ -14,6 +14,7 @@ import {
 	type BridgeCallResultShape,
 } from "../src/provider.js";
 import { GATE_MARKER } from "../src/approval-gate.js";
+import { stagedTimeoutSeconds } from "../src/approval-hook.js";
 import type { TurnDriver, DriverActivity, DriverTurnRequest } from "../src/driver-types.js";
 
 // --- shared harness -----------------------------------------------------------
@@ -351,8 +352,9 @@ test("provider park: failAll settles parked approvals with a deny", () => {
 	assert.match(park.decisions[0]?.reason ?? "", /shut down/);
 });
 
-// Sanity on the exported constant the extension stages hooks with.
-test("approval park budget matches the G9 envelope and the staged hook margin", () => {
+// agy soft-passes a hook that outlives its staged timeout, so both park
+// budgets must agree and the staged timeout must exceed them.
+test("approval park budget matches the G9 envelope and stays inside the staged hook timeout", () => {
 	assert.equal(APPROVAL_PARK_MS, APPROVAL_PARK_TIMEOUT_MS);
-	assert.equal(APPROVAL_PARK_MS, 480_000);
+	assert.ok(stagedTimeoutSeconds(APPROVAL_PARK_MS) * 1000 > APPROVAL_PARK_MS);
 });

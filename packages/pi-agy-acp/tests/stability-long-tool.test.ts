@@ -7,6 +7,7 @@
 import assert from "node:assert/strict";
 import { afterEach, test, vi } from "vitest";
 import {
+	DELEGATION_ESCALATE_MS,
 	ESCALATE_AFTER_MS,
 	POLL_HANDOFF_AFTER,
 	POLL_WAIT_MS,
@@ -32,6 +33,7 @@ class LiveDriver {
 
 test("no single bridge HTTP request can reach agy's 180s deadline", () => {
 	assert.ok(ESCALATE_AFTER_MS < MCP_DEADLINE_MS / 2);
+	assert.ok(DELEGATION_ESCALATE_MS < MCP_DEADLINE_MS, "delegation tools ack before the deadline");
 	assert.ok(POLL_WAIT_MS < MCP_DEADLINE_MS, "a poll holds its request open for less than the deadline");
 });
 
