@@ -301,9 +301,15 @@ test("remains silent when optional generation fails or is below threshold", asyn
   assert.equal(failures.widgets.at(-1).content, undefined);
   assert.deepEqual(failures.notifications, []);
 
-  const skipped = createHarness({ messages: branch("tiny") });
+  let requests = 0;
+  const skipped = createHarness({
+    messages: branch("tiny"),
+    generator: async () => { requests += 1; return ["one", "two", "three"]; },
+  });
   await skipped.fire("session_start");
   await skipped.fire("agent_settled");
+  await flush();
+  assert.equal(requests, 0, "a short answer never pays for a helper request");
   assert.equal(skipped.widgets.at(-1).content, undefined);
 });
 

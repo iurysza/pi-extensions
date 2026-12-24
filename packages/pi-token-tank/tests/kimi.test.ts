@@ -112,11 +112,12 @@ describe("fetchKimiQuota", () => {
       refreshOAuthToken: async () => null,
     };
 
-    const restore = mockFetch(() => new Response("unauthorized", { status: 401 }));
+    const restore = mockFetch(() => new Response("private-response-body old-token", { status: 401 }));
     try {
       const quota = await fetchKimiQuota(credentials);
       assert.equal(quota.state, "error");
-      assert.ok(!quota.error?.includes("refresh-token"));
+      // Exact text: no response body, access token or refresh token.
+      assert.equal(quota.error, "Kimi quota request failed (401)");
     } finally {
       restore();
     }
@@ -147,6 +148,7 @@ describe("fetchKimiQuota", () => {
     try {
       const quota = await fetchKimiQuota(mockCredentials());
       assert.equal(quota.state, "error");
+      assert.match(quota.error ?? "", /missing weekly usage/);
     } finally {
       restore();
     }

@@ -44,12 +44,6 @@ describe("createCoordinator", () => {
     assert.equal(snapshot.kimi?.state, "live");
   });
 
-  it("supports adding a provider without coordinator changes", async () => {
-    const c = createCoordinator(mockCredentials(), [adapter("future", async () => live("future", 30))]);
-    const snapshot = await c.refreshAll(true);
-    assert.equal(snapshot.future?.windows[0]?.usedPercent, 30);
-  });
-
   it("deduplicates concurrent refreshes", async () => {
     let calls = 0;
     const c = createCoordinator(mockCredentials(), [adapter("codex", async () => {

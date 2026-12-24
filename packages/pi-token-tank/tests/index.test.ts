@@ -34,6 +34,25 @@ function withMockFetch(fn: () => Promise<void>): () => Promise<void> {
   };
 }
 
+/** Run with a Cursor session token in the env and only cursor.com answering. */
+function withCursorSession(token: string, fn: () => Promise<void>): () => Promise<void> {
+  return async () => {
+    const originalFetch = globalThis.fetch;
+    const originalToken = process.env.CURSOR_SESSION_TOKEN;
+    process.env.CURSOR_SESSION_TOKEN = token;
+    globalThis.fetch = (async (url) => String(url).includes("cursor.com")
+      ? new Response(JSON.stringify(cursorUsage), { status: 200 })
+      : new Response("unauthorized", { status: 401 })) as typeof fetch;
+    try {
+      await fn();
+    } finally {
+      globalThis.fetch = originalFetch;
+      if (originalToken === undefined) delete process.env.CURSOR_SESSION_TOKEN;
+      else process.env.CURSOR_SESSION_TOKEN = originalToken;
+    }
+  };
+}
+
 function fakeAPI(provider = "openai-codex", registeredProviderIds: string[] = []) {
   const handlers: Record<string, ((event: unknown, ctx: unknown) => Promise<unknown>)[]> = {};
   const status: Record<string, string | undefined> = {};
@@ -210,17 +229,6 @@ describe("createTokenTank", () => {
   );
 
   it(
-    "leaves the widget unchanged when Cursor is not registered or active",
-    withMockFetch(async () => {
-      const f = fakeAPI("anthropic");
-      createTokenTank(f.api, fakeCredentials());
-      await f.commands["token-tank"]!.handler("", f.ctx);
-      const widget = f.widgets["pi-token-tank"]?.join("\n") ?? "";
-      assert.ok(!widget.includes("Cursor"));
-    }),
-  );
-
-  it(
     "detects a registered Cursor provider while another model is active",
     withMockFetch(async () => {
       const originalToken = process.env.CURSOR_SESSION_TOKEN;
@@ -239,156 +247,96 @@ describe("createTokenTank", () => {
     }),
   );
 
-  it("detects a registered Cursor provider and renders its dashboard quota", async () => {
-    const originalFetch = globalThis.fetch;
-    const originalToken = process.env.CURSOR_SESSION_TOKEN;
-    process.env.CURSOR_SESSION_TOKEN = "user%3A%3Aheader.payload.signature";
-    globalThis.fetch = (async (url) => String(url).includes("cursor.com")
-      ? new Response(JSON.stringify(cursorUsage), { status: 200 })
-      : new Response("unauthorized", { status: 401 })) as typeof fetch;
-    try {
-      const f = fakeAPI("cursor", ["cursor"]);
-      createTokenTank(f.api, fakeCredentials());
-      assert.equal(process.env.CURSOR_SESSION_TOKEN, undefined);
-      const sessionSymbol = Symbol.for("pi-token-tank.cursor-session-token");
-      assert.equal(Object.prototype.propertyIsEnumerable.call(process, sessionSymbol), false);
-      assert.equal((process as NodeJS.Process & Record<symbol, unknown>)[sessionSymbol], "user%3A%3Aheader.payload.signature");
-      assert.equal(({ ...process } as Record<symbol, unknown>)[sessionSymbol], undefined);
-      await f.fire("session_start", {});
-      assert.ok(f.status["pi-token-tank"]?.includes("▰▱▱▱"));
-      await f.commands["token-tank"]!.handler("", f.ctx);
-      const widget = f.widgets["pi-token-tank"]?.join("\n") ?? "";
-      assert.ok(widget.includes("Cursor"));
-      assert.ok(widget.includes("19%"));
-    } finally {
-      globalThis.fetch = originalFetch;
-      if (originalToken === undefined) delete process.env.CURSOR_SESSION_TOKEN;
-      else process.env.CURSOR_SESSION_TOKEN = originalToken;
-    }
-  });
+  it("detects a registered Cursor provider and renders its dashboard quota", withCursorSession("user%3A%3Aheader.payload.signature", async () => {
+    const f = fakeAPI("cursor", ["cursor"]);
+    createTokenTank(f.api, fakeCredentials());
+    assert.equal(process.env.CURSOR_SESSION_TOKEN, undefined);
+    const sessionSymbol = Symbol.for("pi-token-tank.cursor-session-token");
+    assert.equal(Object.prototype.propertyIsEnumerable.call(process, sessionSymbol), false);
+    assert.equal((process as NodeJS.Process & Record<symbol, unknown>)[sessionSymbol], "user%3A%3Aheader.payload.signature");
+    assert.equal(({ ...process } as Record<symbol, unknown>)[sessionSymbol], undefined);
+    await f.fire("session_start", {});
+    assert.ok(f.status["pi-token-tank"]?.includes("▰▱▱▱"));
+    await f.commands["token-tank"]!.handler("", f.ctx);
+    const widget = f.widgets["pi-token-tank"]?.join("\n") ?? "";
+    assert.ok(widget.includes("Cursor"));
+    assert.ok(widget.includes("19%"));
+  }));
 
-  it("refreshes Cursor when registration appears while the widget is visible", async () => {
-    const originalFetch = globalThis.fetch;
-    const originalToken = process.env.CURSOR_SESSION_TOKEN;
-    process.env.CURSOR_SESSION_TOKEN = "visible-user%3A%3Aheader.payload.signature";
-    globalThis.fetch = (async (url) => String(url).includes("cursor.com")
-      ? new Response(JSON.stringify(cursorUsage), { status: 200 })
-      : new Response("unauthorized", { status: 401 })) as typeof fetch;
-    try {
-      const registeredProviderIds: string[] = [];
-      const f = fakeAPI("anthropic", registeredProviderIds);
-      createTokenTank(f.api, fakeCredentials());
-      await f.commands["token-tank"]!.handler("", f.ctx);
-      assert.ok(!f.widgets["pi-token-tank"]?.join("\n").includes("Cursor"));
+  it("refreshes Cursor when registration appears while the widget is visible", withCursorSession("visible-user%3A%3Aheader.payload.signature", async () => {
+    const registeredProviderIds: string[] = [];
+    const f = fakeAPI("anthropic", registeredProviderIds);
+    createTokenTank(f.api, fakeCredentials());
+    await f.commands["token-tank"]!.handler("", f.ctx);
+    assert.ok(!f.widgets["pi-token-tank"]?.join("\n").includes("Cursor"));
 
-      registeredProviderIds.push("cursor");
-      await f.fire("turn_end", {});
-      const widget = f.widgets["pi-token-tank"]?.join("\n") ?? "";
-      assert.ok(widget.includes("Cursor"));
-      assert.ok(widget.includes("19%"));
-      assert.ok(!widget.split("\n").some((line) => line.includes("Cursor") && line.includes("not set up")));
-    } finally {
-      globalThis.fetch = originalFetch;
-      if (originalToken === undefined) delete process.env.CURSOR_SESSION_TOKEN;
-      else process.env.CURSOR_SESSION_TOKEN = originalToken;
-    }
-  });
+    registeredProviderIds.push("cursor");
+    await f.fire("turn_end", {});
+    const widget = f.widgets["pi-token-tank"]?.join("\n") ?? "";
+    assert.ok(widget.includes("Cursor"));
+    assert.ok(widget.includes("19%"));
+    assert.ok(!widget.split("\n").some((line) => line.includes("Cursor") && line.includes("not set up")));
+  }));
 
-  it("retains the captured session token across extension instances", async () => {
-    const originalFetch = globalThis.fetch;
-    const originalToken = process.env.CURSOR_SESSION_TOKEN;
-    process.env.CURSOR_SESSION_TOKEN = "reload-user%3A%3Aheader.payload.signature";
-    globalThis.fetch = (async (url) => String(url).includes("cursor.com")
-      ? new Response(JSON.stringify(cursorUsage), { status: 200 })
-      : new Response("unauthorized", { status: 401 })) as typeof fetch;
-    try {
-      const first = fakeAPI("anthropic", ["cursor"]);
-      createTokenTank(first.api, fakeCredentials());
-      assert.equal(process.env.CURSOR_SESSION_TOKEN, undefined);
+  it("retains the captured session token across extension instances", withCursorSession("reload-user%3A%3Aheader.payload.signature", async () => {
+    const first = fakeAPI("anthropic", ["cursor"]);
+    createTokenTank(first.api, fakeCredentials());
+    assert.equal(process.env.CURSOR_SESSION_TOKEN, undefined);
 
-      const reloaded = fakeAPI("cursor", ["cursor"]);
-      createTokenTank(reloaded.api, fakeCredentials());
-      await reloaded.fire("session_start", {});
-      assert.ok(reloaded.status["pi-token-tank"]?.includes("▰▱▱▱"));
-    } finally {
-      globalThis.fetch = originalFetch;
-      if (originalToken === undefined) delete process.env.CURSOR_SESSION_TOKEN;
-      else process.env.CURSOR_SESSION_TOKEN = originalToken;
-    }
-  });
+    const reloaded = fakeAPI("cursor", ["cursor"]);
+    createTokenTank(reloaded.api, fakeCredentials());
+    await reloaded.fire("session_start", {});
+    assert.ok(reloaded.status["pi-token-tank"]?.includes("▰▱▱▱"));
+  }));
 
-  it("detects Cursor when extension registration appears before model selection", async () => {
-    const originalFetch = globalThis.fetch;
-    const originalToken = process.env.CURSOR_SESSION_TOKEN;
-    process.env.CURSOR_SESSION_TOKEN = "user%3A%3Aheader.payload.signature";
-    globalThis.fetch = (async (url) => String(url).includes("cursor.com")
-      ? new Response(JSON.stringify(cursorUsage), { status: 200 })
-      : new Response("unauthorized", { status: 401 })) as typeof fetch;
-    try {
-      const registeredProviderIds: string[] = [];
-      const f = fakeAPI("anthropic", registeredProviderIds);
-      createTokenTank(f.api, fakeCredentials());
-      await f.fire("session_start", {});
-      assert.equal(f.status["pi-token-tank"], undefined);
+  it("detects Cursor when extension registration appears before model selection", withCursorSession("user%3A%3Aheader.payload.signature", async () => {
+    const registeredProviderIds: string[] = [];
+    const f = fakeAPI("anthropic", registeredProviderIds);
+    createTokenTank(f.api, fakeCredentials());
+    await f.fire("session_start", {});
+    assert.equal(f.status["pi-token-tank"], undefined);
 
-      registeredProviderIds.push("cursor");
-      f.ctx.model = { provider: "cursor", id: "composer" } as ExtensionContext["model"];
-      await f.fire("model_select", { model: f.ctx.model });
-      assert.ok(String(f.status["pi-token-tank"] ?? "").includes("▰▱▱▱"));
-    } finally {
-      globalThis.fetch = originalFetch;
-      if (originalToken === undefined) delete process.env.CURSOR_SESSION_TOKEN;
-      else process.env.CURSOR_SESSION_TOKEN = originalToken;
-    }
-  });
+    registeredProviderIds.push("cursor");
+    f.ctx.model = { provider: "cursor", id: "composer" } as ExtensionContext["model"];
+    await f.fire("model_select", { model: f.ctx.model });
+    assert.ok(String(f.status["pi-token-tank"] ?? "").includes("▰▱▱▱"));
+  }));
 
-  it("preserves existing provider snapshots when Cursor appears", async () => {
-    const originalFetch = globalThis.fetch;
-    const originalToken = process.env.CURSOR_SESSION_TOKEN;
-    process.env.CURSOR_SESSION_TOKEN = "user%3A%3Aheader.payload.signature";
-    globalThis.fetch = (async (url) => String(url).includes("cursor.com")
-      ? new Response(JSON.stringify(cursorUsage), { status: 200 })
-      : new Response("unauthorized", { status: 401 })) as typeof fetch;
-    try {
-      const registeredProviderIds: string[] = [];
-      const existing: QuotaProvider = {
-        id: "existing",
-        label: "Existing",
-        matchesModel: (model) => model?.provider === "existing",
-        fetch: async () => ({
-          provider: "existing",
-          state: "live",
-          fetchedAt: Date.now(),
-          windows: [{
-            id: "monthly",
-            shortLabel: "30d",
-            longLabel: "Monthly",
-            resetStyle: "weekday-time",
-            usedPercent: 42,
-          }],
-        }),
-        credentialsHint: "Configure Existing.",
-        footerWindows: { minimal: ["monthly"], full: ["monthly"] },
-      };
-      const f = fakeAPI("existing", registeredProviderIds);
-      createTokenTank(f.api, fakeCredentials(), undefined, [existing]);
-      await f.fire("session_start", {});
-      assert.ok(f.status["pi-token-tank"]?.includes("▰▰▱▱"));
+  it("preserves existing provider snapshots when Cursor appears", withCursorSession("user%3A%3Aheader.payload.signature", async () => {
+    const registeredProviderIds: string[] = [];
+    const existing: QuotaProvider = {
+      id: "existing",
+      label: "Existing",
+      matchesModel: (model) => model?.provider === "existing",
+      fetch: async () => ({
+        provider: "existing",
+        state: "live",
+        fetchedAt: Date.now(),
+        windows: [{
+          id: "monthly",
+          shortLabel: "30d",
+          longLabel: "Monthly",
+          resetStyle: "weekday-time",
+          usedPercent: 42,
+        }],
+      }),
+      credentialsHint: "Configure Existing.",
+      footerWindows: { minimal: ["monthly"], full: ["monthly"] },
+    };
+    const f = fakeAPI("existing", registeredProviderIds);
+    createTokenTank(f.api, fakeCredentials(), undefined, [existing]);
+    await f.fire("session_start", {});
+    assert.ok(f.status["pi-token-tank"]?.includes("▰▰▱▱"));
 
-      registeredProviderIds.push("cursor");
-      f.ctx.model = { provider: "cursor", id: "composer" } as ExtensionContext["model"];
-      await f.fire("model_select", { model: f.ctx.model });
-      await f.commands["token-tank"]!.handler("", f.ctx);
-      const widget = f.widgets["pi-token-tank"]?.join("\n") ?? "";
-      assert.ok(widget.includes("Existing"));
-      assert.ok(widget.includes("42%"));
-      assert.ok(widget.includes("Cursor"));
-    } finally {
-      globalThis.fetch = originalFetch;
-      if (originalToken === undefined) delete process.env.CURSOR_SESSION_TOKEN;
-      else process.env.CURSOR_SESSION_TOKEN = originalToken;
-    }
-  });
+    registeredProviderIds.push("cursor");
+    f.ctx.model = { provider: "cursor", id: "composer" } as ExtensionContext["model"];
+    await f.fire("model_select", { model: f.ctx.model });
+    await f.commands["token-tank"]!.handler("", f.ctx);
+    const widget = f.widgets["pi-token-tank"]?.join("\n") ?? "";
+    assert.ok(widget.includes("Existing"));
+    assert.ok(widget.includes("42%"));
+    assert.ok(widget.includes("Cursor"));
+  }));
 
   it("never claims Cursor quota from an active model alone", async () => {
     const originalFetch = globalThis.fetch;
@@ -412,29 +360,7 @@ describe("createTokenTank", () => {
     }
   });
 
-  it("routes and renders an injected provider adapter", async () => {
-    const future: QuotaProvider = {
-      id: "future",
-      label: "Future",
-      matchesModel: (model) => model?.provider === "future",
-      fetch: async () => ({
-        provider: "future", state: "live", fetchedAt: Date.now(),
-        windows: [{
-          id: "monthly", shortLabel: "30d", longLabel: "Monthly",
-          resetStyle: "weekday-time", usedPercent: 42,
-        }],
-      }),
-      credentialsHint: "Configure Future.",
-      footerWindows: { minimal: ["monthly"], full: ["monthly"] },
-    };
-    const f = fakeAPI("future");
-    createTokenTank(f.api, fakeCredentials(), undefined, [future]);
-    await f.fire("session_start", {});
-    assert.ok(f.status["pi-token-tank"]?.includes("▰▰▱▱"));
-  });
-
   it("registers without eagerly creating credential storage", () => {
-    fakeAPI();
     const registered: string[] = [];
     const pi = {
       events: {
@@ -447,8 +373,7 @@ describe("createTokenTank", () => {
       },
     } as unknown as ExtensionAPI;
     createTokenTank(pi);
-    assert.ok(registered.includes("token-tank"));
-    assert.ok(!registered.includes("usage"));
+    assert.deepEqual(registered, ["token-tank"]);
   });
 
   it(
@@ -517,7 +442,7 @@ describe("createTokenTank", () => {
       assert.ok(widget.includes("xAI"));
       assert.ok(widget.includes("Monthly"));
       assert.ok(widget.includes("25%"));
-      assert.ok(widget.includes("43%") || widget.includes("42%"));
+      assert.ok(widget.includes("43%"));
       assert.equal(f.widgetKinds["pi-token-tank"], "component");
       assert.ok(f.widgets["pi-token-tank"]?.[0]?.startsWith("Token Tank"));
       assert.ok(f.widgets["pi-token-tank"]?.[0]?.includes("Status"));
@@ -570,6 +495,9 @@ describe("createTokenTank", () => {
       const f = fakeAPI();
       createTokenTank(f.api, fakeCredentials());
       await f.fire("session_start", { type: "session_start", reason: "startup" });
+      await f.commands["token-tank"]!.handler("", f.ctx);
+      assert.ok(f.status["pi-token-tank"], "footer is up before shutdown");
+      assert.ok(f.widgets["pi-token-tank"], "widget is up before shutdown");
       await f.fire("session_shutdown", { type: "session_shutdown", reason: "quit" });
       assert.equal(f.status["pi-token-tank"], undefined);
       assert.equal(f.widgets["pi-token-tank"], undefined);
