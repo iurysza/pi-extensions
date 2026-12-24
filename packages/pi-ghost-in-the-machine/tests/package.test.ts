@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import ghostExtension from "../src/index.js";
 
 const root = process.cwd();
 
@@ -36,15 +38,32 @@ test("Pi manifest loads the standalone extension", () => {
   }
 });
 
-test("extension registers a direct command for every state", () => {
-  const source = read("src/index.ts");
-  for (const state of ["idle", "thinking", "working", "done", "error"]) {
-    assert.match(source, new RegExp(`\\"${state}\\"`));
+test("every state has a direct command that drives the controller", async () => {
+  const commands = new Map<string, { handler(args: string, ctx: unknown): Promise<void> }>();
+  const calls: string[][] = [];
+  ghostExtension({
+    on() {},
+    registerCommand: (name: string, command: { handler(args: string, ctx: unknown): Promise<void> }) => commands.set(name, command),
+    exec: async (_command: string, args: string[]) => {
+      calls.push(args.slice(1));
+      return { code: 0, stdout: "", stderr: "" };
+    },
+  } as never);
+  const ctx = { ui: { notify() {} } };
+  for (const [command, expected] of [
+    ["ghost-idle", ["set", "idle"]],
+    ["ghost-thinking", ["set", "thinking"]],
+    ["ghost-working", ["set", "working"]],
+    ["ghost-done", ["set", "done"]],
+    ["ghost-error", ["set", "error"]],
+    ["ghost-status", ["status"]],
+    ["ghost-off", ["set", "off"]],
+    ["ghost-disable", ["clear"]],
+    ["ghost-on", ["set", "error"]], // restores the last requested state
+  ] as const) {
+    await commands.get(command)!.handler("", ctx);
+    assert.deepEqual(calls.at(-1), expected, command);
   }
-  for (const command of ["ghost-status", "ghost-off", "ghost-disable", "ghost-on"]) {
-    assert.match(source, new RegExp(`registerCommand\\(\\"${command}\\"`));
-  }
-  assert.match(source, /registerCommand\(`ghost-\$\{state\}`/);
 });
 
 test("generated shaders force the expected lifecycle states", () => {
@@ -63,11 +82,26 @@ test("generated shaders force the expected lifecycle states", () => {
   }
 });
 
-test("controller uses stable state storage and Ghostty reload signal", () => {
-  const controller = read("scripts/ghost-state.sh");
-  assert.match(controller, /\.local\/state}\/ghost-in-the-machine/);
-  assert.match(controller, /kill -USR2/);
-  assert.match(controller, /shaders\/variants/);
+test("controller defaults to ~/.local/state and signals Ghostty to reload", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ghost-reload-"));
+  // A stand-in for Ghostty: exits 0 only when it receives SIGUSR2.
+  const ghostty = spawn(process.execPath, ["-e", "process.on('SIGUSR2', () => process.exit(0)); setTimeout(() => process.exit(1), 10000); console.log('ready')"]);
+  try {
+    await once(ghostty.stdout, "data");
+    // Shadows the real pgrep, so a running Ghostty is never signalled.
+    writeFileSync(join(home, "pgrep"), `#!/bin/sh\necho ${ghostty.pid}\n`);
+    chmodSync(join(home, "pgrep"), 0o755);
+    const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, PATH: `${home}:${process.env.PATH}`, HERDR_ENV: "0" };
+    delete env.XDG_STATE_HOME;
+    delete env.GHOSTTY_RELOAD_ENABLED;
+    const exited = once(ghostty, "exit");
+    execFileSync("bash", [join(root, "scripts/ghost-state.sh"), "apply", "thinking"], { env });
+    assert.deepEqual(await exited, [0, null]);
+    assert.equal(readFileSync(join(home, ".local/state/ghost-in-the-machine/active.state"), "utf8"), "thinking\n");
+  } finally {
+    ghostty.kill("SIGKILL");
+    rmSync(home, { recursive: true, force: true });
+  }
 });
 
 test("controller writes a bundled shader path into the runtime fragment", () => {
