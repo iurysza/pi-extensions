@@ -35,6 +35,15 @@ Some extensions inject chat items that are not tool calls. Each gets a tidy card
 
 The parser follows the plugin's `core/notice.ts`. `tests/tool-presentation/tidy/talkto-notice-fixtures.ts` is generated from that file; regenerate it when the plugin changes its wording. A notice the parser cannot read still renders as plain Markdown.
 
+## Hidden thinking
+
+With `hideThinkingBlock` on, `tidy/thinking-collapse.ts` draws stacked `Thinking...` lines as one `Thinking... ×N`. N counts non-empty thinking blocks. It never changes messages or session entries.
+
+- **Inside a message:** a wrapper on `AssistantMessageComponent.prototype.updateContent` passes Pi a display copy with tool calls moved behind the thinking, so Pi merges the run itself. Visible text still splits runs.
+- **Across messages:** a wrapper on the chat container's `render` finds thinking-only messages with nothing visible between them. The first shows the total and the rest render `[]`, so Pi's click row offsets stay correct. Any visible child, including a chill summary, ends the run.
+- **Clicks:** clicking the line expands every message in that run. Clicking any of them folds the run again.
+- **Lifecycle:** `session_start` takes the live TUI from a throwaway widget and expects Pi's document container to hold exactly header, resources and chat. If that shape changes, only the per-message collapse remains. `session_shutdown` restores Pi's drawing. Headless sessions never touch the hook.
+
 ## Coverage and evidence
 
 All existing spec families now work through the resolver: memory, session tools, cmux, Cursor questions and skills, delegation, web tools, directories, visual artifacts, plan review, codemode, MCP tools, and MCP resources.

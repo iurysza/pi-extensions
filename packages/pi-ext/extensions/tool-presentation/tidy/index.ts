@@ -42,6 +42,7 @@
 
 import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 import {
+	AssistantMessageComponent,
 	createBashTool,
 	createEditTool,
 	createFindTool,
@@ -95,6 +96,7 @@ import { cardRenderers, cardRuntime, specForTool } from "./cards/index.js";
 import { ChillState, chillRenderers, hasText } from "./chill.js";
 import { registerMessageCards } from "./message-cards.js";
 import { installTalkToNoticeView } from "./talkto-notice-view.js";
+import { createThinkingCollapse } from "./thinking-collapse.js";
 import { installPlannotatorIncomingView, plannotatorIncomingCard } from "./plannotator-incoming-view.js";
 import { PLANNOTATOR_INCOMING_MSG_TYPE, parsePlannotatorIncoming } from "./cards/specs/plannotator-incoming.js";
 import { clearSubagents, launchName, rememberSubagent, rememberSubagentsFrom } from "../../shared/agent-names.js";
@@ -252,6 +254,8 @@ export interface TidyExtensionDependencies {
 	onToolsReady?: () => void;
 	/** Test seam: the prototype whose TalkTo notices draw as cards. Defaults to Pi's UserMessageComponent. */
 	userMessagePrototype?: unknown;
+	/** Test seam: the prototype whose hidden thinking collapses. Defaults to Pi's AssistantMessageComponent. */
+	assistantMessagePrototype?: unknown;
 }
 
 function previewText(preview: PiFffLifecyclePreview): string {
@@ -473,6 +477,20 @@ export function createTidyExtension(dependencies: TidyExtensionDependencies = {}
 			expanded: () => { try { return noticeUi?.getToolsExpanded?.() ?? false; } catch { return false; } },
 			background: () => { const theme = noticeUi?.theme; return theme ? (text: string) => theme.bg("userMessageBg", text) : undefined; },
 		});
+		// Stacked hidden `Thinking...` lines draw as one counted line. See thinking-collapse.ts.
+		const thinkingCollapse = createThinkingCollapse(dependencies.assistantMessagePrototype ?? AssistantMessageComponent?.prototype);
+		const attachThinkingCollapse = (ctx: any) => {
+			if (ctx?.hasUI === false || typeof ctx?.ui?.setWidget !== "function") return;
+			// Widget factories receive the live TUI. Grab it, render nothing, then drop the widget.
+			const key = "tidy-thinking-collapse";
+			try {
+				ctx.ui.setWidget(key, (tui: unknown) => {
+					thinkingCollapse.attach(tui);
+					return { render: () => [], invalidate() {} };
+				}, { placement: "belowEditor" });
+				ctx.ui.setWidget(key, undefined);
+			} catch { /* display sugar: thinking still collapses inside each message */ }
+		};
 		const restoreSubagentNames = (ctx: any) => {
 			clearSubagents();
 			try { rememberSubagentsFrom(ctx.sessionManager.getBranch()); } catch { /* names are display sugar */ }
@@ -488,6 +506,7 @@ export function createTidyExtension(dependencies: TidyExtensionDependencies = {}
 		pi.on("session_start", (event: unknown, ctx: any) => {
 			noticeView.activate();
 			plannotatorView.activate();
+			attachThinkingCollapse(ctx);
 			try { if (ctx?.hasUI !== false && ctx?.ui) noticeUi = ctx.ui; } catch { noticeUi = undefined; }
 			restoreTimeline(event, ctx);
 			restoreSubagentNames(ctx);
@@ -528,6 +547,7 @@ export function createTidyExtension(dependencies: TidyExtensionDependencies = {}
 		pi.on("session_shutdown", async () => {
 			noticeView.dispose();
 			plannotatorView.dispose();
+			thinkingCollapse.dispose();
 			for (const timer of elapsedTimerByCallId.values()) clearInterval(timer);
 			elapsedTimerByCallId.clear();
 		});
