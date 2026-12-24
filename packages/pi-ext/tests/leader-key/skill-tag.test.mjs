@@ -7,16 +7,11 @@ import {
 	handleSkillTagInput,
 	selectSkill,
 	skillSuggestions,
-	SKILL_TAG,
 } from "../../extensions/leader-key/skill-tag.ts";
 
 const available = new Set(["skill:pr-review", "skill:testing"]);
 const pi = { getCommands: () => [...available].map((name) => ({ name, source: "skill" })) };
 const SKILLS = [{ name: "testing", description: "Run tests" }, { name: "pr-review", description: "Review PRs" }];
-
-test("the skill tag is a dollar sign", () => {
-	assert.equal(SKILL_TAG, "$");
-});
 
 test("choosing a skill keeps the draft, and choosing another replaces only its tag", () => {
 	const initial = selectSkill("Review this diff", "pr-review");

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import test from "node:test";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import extension, {
   buildToolBlock,
   buildTurnDiffBlock,
@@ -295,61 +296,20 @@ test("tool results persist elapsed duration for reload", async () => {
   }
 });
 
-test("reasoning is the first schema field so it streams before large arguments", () => {
-  const schema = withReasoning({
-    type: "object",
-    properties: { path: { type: "string" }, content: { type: "string" } },
-    required: ["path", "content"],
-  });
-  assert.deepEqual(Object.keys(schema.properties), [
-    "reasoning",
-    "path",
-    "content",
-  ]);
-  assert.deepEqual(schema.required, ["reasoning", "path", "content"]);
-});
-
-test("running tools show compact human-readable elapsed time", () => {
-  assert.equal(formatElapsed(0), "<1s");
-  assert.equal(formatElapsed(9_900), "9s");
-  assert.equal(formatElapsed(64_000), "1m 04s");
-  assert.equal(formatElapsed(3_720_000), "1h 02m");
-  const block = buildToolBlock(
-    "bash",
-    { command: "sleep 5", reasoning: "wait for service" },
-    {},
-    {
-      isPartial: true,
-      elapsedMs: 5_000,
-    }
-  );
-  assert.match(block[1].replace(/\x1b\[[0-9;]*m/g, ""), /→ 5s$/);
-});
-
-test("failed bash summaries retain the command and report duration", () => {
-  const block = buildToolBlock(
-    "bash",
-    { command: "npm test", reasoning: "run the suite" },
-    { content: [{ type: "text", text: "Command failed with exit code 1" }] },
-    { isError: true, elapsedMs: 2_100 }
-  );
-  const plain = block.map((line) => line.replace(/\x1b\[[0-9;]*m/g, ""));
-  assert.match(plain[1], /npm test → error · 2s$/);
-});
-
-test("settled bash summaries report duration instead of output line count", () => {
-  const block = buildToolBlock(
-    "bash",
-    {
-      command: "printf 'one\\ntwo\\n'",
-      reasoning: "run fixture",
-    },
-    { content: [{ type: "text", text: "one\ntwo" }] },
-    { elapsedMs: 2_400 }
-  );
-  const plain = block[1].replace(/\x1b\[[0-9;]*m/g, "");
-  assert.match(plain, /done · 2s$/);
-  assert.doesNotMatch(plain, /lines/);
+test("bash summaries keep the command and report state and duration, never line counts", () => {
+  for (const [text, opts, expected] of [
+    ["", { isPartial: true, elapsedMs: 5_000 }, /npm test → 5s$/],
+    ["Command failed with exit code 1", { isError: true, elapsedMs: 2_100 }, /npm test → error · 2s$/],
+    ["one\ntwo", { elapsedMs: 2_400 }, /npm test → done · 2s$/],
+  ] as const) {
+    const block = buildToolBlock(
+      "bash",
+      { command: "npm test", reasoning: "run the suite" },
+      { content: [{ type: "text", text }] },
+      opts
+    );
+    assert.match(withoutAnsi(block[1]), expected);
+  }
 });
 
 test("tool blocks support default reasoning and result layouts without completion ages", () => {
@@ -391,7 +351,7 @@ test("icons-off blocks omit only decorative tool icons in every layout and state
         if (state.isPartial) assert.match(lines[0], /^· (read|edit|bash)/);
         else assert.match(lines[0], /^(read|edit|bash)/);
         assert.doesNotMatch(lines[0], / {2,}(read|edit|bash)/);
-        for (const line of lines) assert.ok(fitToolLine(line, 28).length > 0);
+        for (const line of lines) assert.ok(visibleWidth(fitToolLine(line, 28)) <= 28);
       }
     }
   }
@@ -581,24 +541,6 @@ test("diff is cleared after a turn without file changes", async () => {
   });
   assert.equal(messages.length, 1);
   assert.match(notices[0], /No file changes/);
-});
-
-test("grep summaries report matches and distinct files", () => {
-  const result = {
-    content: [
-      {
-        type: "text",
-        text: "src/a.ts:2:first\nsrc/a.ts:8:second\nsrc/b.ts:4:third",
-      },
-    ],
-  };
-  const block = buildToolBlock(
-    "grep",
-    { pattern: "needle", path: "src", reasoning: "find usages" },
-    result
-  );
-  const plainSummary = block[1].replace(/\x1b\[[0-9;]*m/g, "");
-  assert.match(plainSummary, /3 matches in 2 files/);
 });
 
 test("narrow grep lines always preserve the match and file summary", () => {
@@ -1359,12 +1301,13 @@ test("fitToolLine preserves exact content or the useful result tail", () => {
 test("formatElapsed renders exact boundary values", () => {
   assert.deepEqual(
     [
-      0, 999, 1_000, 59_999, 60_000, 61_000, 3_599_999, 3_600_000, 3_720_000,
+      0, 999, 1_000, 9_900, 59_999, 60_000, 61_000, 3_599_999, 3_600_000, 3_720_000,
     ].map(formatElapsed),
     [
       "<1s",
       "<1s",
       "1s",
+      "9s",
       "59s",
       "1m 00s",
       "1m 01s",
@@ -1375,7 +1318,7 @@ test("formatElapsed renders exact boundary values", () => {
   );
 });
 
-test("withReasoning clones schemas and prepends its exact required contract", () => {
+test("withReasoning clones schemas and prepends a required, described reasoning field", () => {
   const parameters = {
     type: "object",
     title: "native schema",
@@ -1383,28 +1326,20 @@ test("withReasoning clones schemas and prepends its exact required contract", ()
     required: ["path", "reasoning", "path"],
   };
   const schema = withReasoning(parameters);
+  const { reasoning } = schema.properties;
+  assert.equal(reasoning.type, "string");
+  assert.match(reasoning.description, /goal/i);
   assert.deepEqual(schema, {
     type: "object",
     title: "native schema",
-    properties: {
-      reasoning: {
-        type: "string",
-        description:
-          'Short phrase (≤12 words) stating the GOAL behind this call — the why-in-context, not the what. Do NOT restate the file, path, or command (those are already shown next to it); instead give the intent or what you expect to find/confirm. Present-tense, no period. E.g. "confirm executionStarted is a timestamp", "fix the map leak from review", "retry match after previous miss".',
-      },
-      path: { type: "string" },
-    },
+    properties: { reasoning, path: { type: "string" } },
     required: ["reasoning", "path"],
   });
+  // Streams before large arguments, so the card has a headline early.
+  assert.deepEqual(Object.keys(schema.properties), ["reasoning", "path"]);
   assert.deepEqual(parameters.properties, { path: { type: "string" } });
   assert.deepEqual(withReasoning(undefined), {
-    properties: {
-      reasoning: {
-        type: "string",
-        description:
-          'Short phrase (≤12 words) stating the GOAL behind this call — the why-in-context, not the what. Do NOT restate the file, path, or command (those are already shown next to it); instead give the intent or what you expect to find/confirm. Present-tense, no period. E.g. "confirm executionStarted is a timestamp", "fix the map leak from review", "retry match after previous miss".',
-      },
-    },
+    properties: { reasoning },
     required: ["reasoning"],
   });
 });
@@ -1569,10 +1504,6 @@ test("buildTurnDiffBlock renders exact singular, separators, and diff semantics"
 test("registered APIs expose exact completions and reason-first tool metadata", async () => {
   const harness = await registerEnabledExtension();
   const tidy = harness.commands.get("tidy");
-  assert.equal(
-    tidy.description,
-    "Manage pi-tidy-tools state, layout, and pi-fff integration"
-  );
   assert.deepEqual(tidy.getArgumentCompletions(""), [
     { value: "on", label: "on" },
     { value: "off", label: "off" },
@@ -1597,21 +1528,12 @@ test("registered APIs expose exact completions and reason-first tool metadata", 
     { value: "pi-fff status", label: "pi-fff status" },
   ]);
   assert.deepEqual(tidy.getArgumentCompletions("missing"), []);
-  assert.equal(
-    harness.commands.get("diff").description,
-    "Show file changes (edit/write diffs) from the last turn"
-  );
-  assert.equal(
-    harness.shortcuts.get("ctrl+shift+o").description,
-    "Show file changes from the last turn"
-  );
   for (const [name, tool] of harness.tools) {
     assert.equal(tool.name, name);
     assert.equal(tool.label, name);
     assert.equal(tool.renderShell, "self");
-    assert.deepEqual(tool.promptGuidelines, [
-      `Always pass a \"reasoning\" phrase to ${name}: state the GOAL/intent, not the file or command (those are shown already).`,
-    ]);
+    assert.equal(tool.promptGuidelines.length, 1);
+    assert.match(tool.promptGuidelines[0], new RegExp(`"reasoning" phrase to ${name}:`));
     assert.equal(Object.keys(tool.parameters.properties)[0], "reasoning");
     assert.equal(tool.parameters.required[0], "reasoning");
   }

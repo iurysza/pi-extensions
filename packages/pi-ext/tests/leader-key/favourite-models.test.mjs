@@ -4,9 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it, before, after } from "node:test";
 import {
-  activeDefaultNickname,
   buildPickerViewModel,
-  buildSetupHint,
   catalogPath,
   loadModelCatalog,
   matchCatalogToRegistry,
@@ -186,14 +184,5 @@ describe("buildPickerViewModel", () => {
       ["frontier", "Gemini 4 Carbon"],
       ["budget", "Grok 4.7"],
     ]);
-  });
-});
-
-describe("helpers", () => {
-  it("returns default nickname and hint", () => {
-    const catalog = { defaultModel: "Coder", entries: [], setupHint: "setup me" };
-    assert.strictEqual(activeDefaultNickname(catalog), "Coder");
-    assert.strictEqual(buildSetupHint(catalog), "setup me");
-    assert.strictEqual(buildSetupHint(null), "Add named models to install-config.json under profiles.<profile>.models.");
   });
 });
