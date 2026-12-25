@@ -18,12 +18,21 @@ export const THINKING_LEVELS = [
 ] as const;
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 
+export interface ModelEntry { model: string; thinking?: ThinkingLevel }
+
 export interface CompactionModelConfig {
-  model: string;
-  thinkingLevel?: ThinkingLevel;
+  /** Tried in order. Pi's session model is the last resort. */
+  models: ModelEntry[];
   reasons: CompactionReason[];
+  /** Write the summary in the background from this percent of the window. Off when unset. */
+  backgroundThresholdPercent?: number;
   /** Compact once context use reaches this percent of the window (Pi's own reserve still applies). */
-  thresholdPercent?: number;
+  hardThresholdPercent?: number;
+  /** Time limit for each model. */
+  attemptTimeoutSeconds: number;
+  /** Replaces Pi's summary prompt. At most one of prompt and promptFile is set. */
+  prompt?: string;
+  promptFile?: string;
   /** On quit, compact in a detached process when context is at least this many tokens. */
   compactOnExitMinTokens?: number;
   /**
@@ -33,6 +42,7 @@ export interface CompactionModelConfig {
   summaryMaxTokens: number;
 }
 
+export const DEFAULT_ATTEMPT_TIMEOUT_SECONDS = 90;
 export const DEFAULT_SUMMARY_MAX_TOKENS = 24_000;
 
 type UnknownRecord = Record<string, unknown>;
@@ -40,6 +50,57 @@ type Warn = (message: string) => void;
 
 function isRecord(value: unknown): value is UnknownRecord {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Keys that set the same thing. A project value replaces the whole group, not just its own key. */
+const KEY_GROUPS = [
+  ["models", "model"],
+  ["thinking", "thinkingLevel"],
+  ["hardThresholdPercent", "thresholdPercent"],
+  ["prompt", "promptFile"],
+];
+
+function merge(global: UnknownRecord, project: UnknownRecord): UnknownRecord {
+  const base = { ...global };
+  for (const group of KEY_GROUPS) {
+    if (group.some((key) => project[key] !== undefined)) for (const key of group) delete base[key];
+  }
+  return { ...base, ...project };
+}
+
+function parseThinking(value: unknown, warn: Warn): ThinkingLevel | undefined {
+  if (value === undefined || value === null) return undefined;
+  if ((THINKING_LEVELS as readonly unknown[]).includes(value)) return value as ThinkingLevel;
+  warn(`Invalid thinking level '${String(value)}'; using the provider default.`);
+  return undefined;
+}
+
+/** `model` with `thinkingLevel` or `thinking` is the older form of a one-item `models`. */
+function parseModels(raw: UnknownRecord, warn: Warn): ModelEntry[] {
+  const list = raw.models ?? [{ model: raw.model, thinking: raw.thinking ?? raw.thinkingLevel }];
+  if (!Array.isArray(list)) return [];
+  return list.flatMap((item): ModelEntry[] => {
+    if (!isRecord(item) || typeof item.model !== "string" || !item.model.trim()) {
+      if (raw.models !== undefined) warn("Each item in compactionModel.models needs a provider/model string; skipping one.");
+      return [];
+    }
+    const thinking = parseThinking(item.thinking, warn);
+    return [{ model: item.model.trim(), ...(thinking ? { thinking } : {}) }];
+  });
+}
+
+function parsePercent(name: string, value: unknown, otherwise: string, warn: Warn): number | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === "number" && value >= 10 && value <= 99) return value;
+  warn(`${name} must be a number from 10 to 99; ${otherwise}.`);
+  return undefined;
+}
+
+function parseText(name: string, value: unknown, warn: Warn): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === "string" && value.trim()) return value;
+  warn(`${name} must be non-empty text; ignoring it.`);
+  return undefined;
 }
 
 function section(settings: unknown): unknown {
@@ -57,30 +118,16 @@ export function resolveConfig(
   if (projectSection === false) return null;
   if (globalSection === false && projectSection === undefined) return null;
 
-  const raw: UnknownRecord = {
-    ...(isRecord(globalSection) ? globalSection : {}),
-    ...(isRecord(projectSection) ? projectSection : {}),
-  };
+  const raw = merge(isRecord(globalSection) ? globalSection : {}, isRecord(projectSection) ? projectSection : {});
 
   if (raw.enabled === false) return null;
 
-  if (typeof raw.model !== "string" || !raw.model.trim()) {
+  const models = parseModels(raw, warn);
+  if (models.length === 0) {
     if (globalSection !== undefined || projectSection !== undefined) {
-      warn("compactionModel.model must be a non-empty provider/model string; using Pi's active model.");
+      warn("compactionModel.models must name at least one provider/model; using Pi's active model.");
     }
     return null;
-  }
-
-  let thinkingLevel: ThinkingLevel | undefined;
-  if (raw.thinkingLevel !== undefined && raw.thinkingLevel !== null) {
-    if (
-      typeof raw.thinkingLevel === "string" &&
-      (THINKING_LEVELS as readonly string[]).includes(raw.thinkingLevel)
-    ) {
-      thinkingLevel = raw.thinkingLevel as ThinkingLevel;
-    } else {
-      warn(`Invalid thinkingLevel '${String(raw.thinkingLevel)}'; using the provider default.`);
-    }
   }
 
   let reasons: CompactionReason[] = [...COMPACTION_REASONS];
@@ -99,13 +146,28 @@ export function resolveConfig(
     }
   }
 
-  let thresholdPercent: number | undefined;
-  if (raw.thresholdPercent !== undefined) {
-    if (typeof raw.thresholdPercent === "number" && raw.thresholdPercent >= 10 && raw.thresholdPercent <= 99) {
-      thresholdPercent = raw.thresholdPercent;
+  const hardThresholdPercent = parsePercent("hardThresholdPercent", raw.hardThresholdPercent ?? raw.thresholdPercent, "using Pi's own threshold", warn);
+  let backgroundThresholdPercent = parsePercent("backgroundThresholdPercent", raw.backgroundThresholdPercent, "background summaries are off", warn);
+  if (backgroundThresholdPercent !== undefined && hardThresholdPercent !== undefined && backgroundThresholdPercent >= hardThresholdPercent) {
+    warn("backgroundThresholdPercent must be below hardThresholdPercent; background summaries are off.");
+    backgroundThresholdPercent = undefined;
+  }
+
+  let attemptTimeoutSeconds = DEFAULT_ATTEMPT_TIMEOUT_SECONDS;
+  if (raw.attemptTimeoutSeconds !== undefined) {
+    if (typeof raw.attemptTimeoutSeconds === "number" && Number.isFinite(raw.attemptTimeoutSeconds) && raw.attemptTimeoutSeconds > 0) {
+      attemptTimeoutSeconds = raw.attemptTimeoutSeconds;
     } else {
-      warn("thresholdPercent must be a number from 10 to 99; using Pi's own threshold.");
+      warn(`attemptTimeoutSeconds must be a positive number; using ${DEFAULT_ATTEMPT_TIMEOUT_SECONDS}.`);
     }
+  }
+
+  let prompt = parseText("prompt", raw.prompt, warn);
+  let promptFile = parseText("promptFile", raw.promptFile, warn);
+  if (prompt !== undefined && promptFile !== undefined) {
+    warn("Set prompt or promptFile, not both; using Pi's prompt.");
+    prompt = undefined;
+    promptFile = undefined;
   }
 
   let compactOnExitMinTokens: number | undefined;
@@ -127,24 +189,35 @@ export function resolveConfig(
   }
 
   return {
-    model: raw.model.trim(),
+    models,
     summaryMaxTokens,
-    thinkingLevel,
     reasons,
-    ...(thresholdPercent === undefined ? {} : { thresholdPercent }),
+    attemptTimeoutSeconds,
+    ...(backgroundThresholdPercent === undefined ? {} : { backgroundThresholdPercent }),
+    ...(hardThresholdPercent === undefined ? {} : { hardThresholdPercent }),
+    ...(prompt === undefined ? {} : { prompt }),
+    ...(promptFile === undefined ? {} : { promptFile }),
     ...(compactOnExitMinTokens === undefined ? {} : { compactOnExitMinTokens }),
   };
 }
 
-export function loadConfig(ctx: ExtensionContext): CompactionModelConfig | null {
+export interface LoadedConfig {
+  config: CompactionModelConfig;
+  /** Pi's own compaction settings for the session model. */
+  compaction: ReturnType<SettingsManager["getCompactionSettings"]>;
+}
+
+export function loadConfig(ctx: ExtensionContext, warn?: Warn): LoadedConfig | null {
   const settings = SettingsManager.create(ctx.cwd, getAgentDir(), {
     projectTrusted: ctx.isProjectTrusted(),
   });
 
-  return resolveConfig(
+  const config = resolveConfig(
     settings.getGlobalSettings(),
     ctx.isProjectTrusted() ? settings.getProjectSettings() : undefined,
+    warn,
   );
+  return config && { config, compaction: settings.getCompactionSettings(ctx.model) };
 }
 
 export function parseModelReference(reference: string): { provider: string; modelId: string } | null {

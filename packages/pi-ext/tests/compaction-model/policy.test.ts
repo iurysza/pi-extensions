@@ -63,11 +63,11 @@ test("threshold compares tokens with the percent of the window", () => {
 
 test("thresholdPercent and compactOnExitMinTokens are parsed and validated", () => {
   const ok = resolveConfig({ compactionModel: { model: "a/b", thresholdPercent: 70, compactOnExitMinTokens: 100_000 } }, undefined, quiet);
-  assert.equal(ok?.thresholdPercent, 70);
+  assert.equal(ok?.hardThresholdPercent, 70);
   assert.equal(ok?.compactOnExitMinTokens, 100_000);
   const warnings: string[] = [];
   const bad = resolveConfig({ compactionModel: { model: "a/b", thresholdPercent: 120, compactOnExitMinTokens: -1 } }, undefined, (w) => warnings.push(w));
-  assert.equal(bad?.thresholdPercent, undefined);
+  assert.equal(bad?.hardThresholdPercent, undefined);
   assert.equal(bad?.compactOnExitMinTokens, undefined);
   assert.equal(warnings.length, 2);
 });

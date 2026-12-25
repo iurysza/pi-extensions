@@ -18,6 +18,15 @@ test("a used report renders as a two-line tidy card", () => {
   assert.equal(reportRows(report, { mode: "result" }).length, 1);
 });
 
+test("a prepared summary shows its lead time, wait and the models tried", () => {
+  const attempts = [{ model: "a/b", ms: 90_000, error: "timed out after 90s" }, { model: "c/d", ms: 21_000 }];
+  const report: CompactionReport = { kind: "used", model: "c/d", name: "d", reason: "threshold", tokensBefore: 140_000, summaryTokens: 4100, keptTokens: 38_000, elapsedMs: 111_000, attempts, prepared: { agoMs: 48_000, waitedMs: 0 } };
+  const rows = reportRows(report, { expanded: true }).map(plain);
+  assert.equal(rows[1], "140k → 4.1k tokens → kept 38k · prepared 48s earlier · waited 0s");
+  assert.ok(rows.some((row) => /attempt 1\s+a\/b · 90s · timed out after 90s/.test(row)));
+  assert.ok(rows.some((row) => /attempt 2\s+c\/d · 21s · ok/.test(row)));
+});
+
 test("fallback and failure cards say why", () => {
   const fallback = reportRows({ kind: "fallback", model: "a/b", reason: "manual", sessionModel: "opus-5.5", why: "model not found: a/b" }).map(plain);
   assert.deepEqual(fallback, ["󰘕 fell back to opus-5.5 · manual", "a/b → model not found: a/b"]);
@@ -50,7 +59,8 @@ function context(settings: Record<string, unknown>, found = false) {
     notices, statuses,
     ctx: {
       cwd: "/tmp", hasUI: true, isProjectTrusted: () => false,
-      ui: { notify: (m: string) => notices.push(m), setStatus: (_k: string, t?: string) => statuses.push(t), setWidget: () => {} },
+      ui: { notify: (m: string) => notices.push(m), setStatus: (_k: string, t?: string) => statuses.push(t), setWidget: () => {}, theme: { fg: (_c: string, text: string) => text } },
+      sessionManager: { getSessionId: () => "s1", getSessionFile: () => undefined },
       modelRegistry: {
         find: () => (found ? { id: "claude-haiku-5-5", name: "haiku-5.5" } : undefined),
         getApiKeyAndHeaders: async () => ({ ok: false, error: "no login" }),
@@ -102,7 +112,7 @@ test("auth failure shows a status while trying, then a fallback", withSettings(h
   assert.equal(await handlers.get("session_before_compact")(before, ctx), undefined);
   assert.deepEqual(statuses, ["compacting with haiku-5.5…", undefined]);
   await handlers.get("session_compact")({ fromExtension: false, reason: "threshold" }, ctx);
-  assert.match(entries[0].data.why, /auth failed .*no login/);
+  assert.match(entries[0].data.why, /auth failed: no login/);
 }));
 
 test("a failed compaction after a fallback is recorded as failed", withSettings(haiku, async () => {
