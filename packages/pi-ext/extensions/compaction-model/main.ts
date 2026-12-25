@@ -23,6 +23,7 @@ import { contextLimit, keptTokens, latestCompaction, settle, shouldPrepare, stal
 import { loadConfig, overridesPath, parseModelReference, readOverrides, SETTINGS_CHANGED_EVENT, type CompactionModelConfig, type LoadedConfig } from "./config.js";
 import { decorateSummary, firstUserText, overThreshold, stripAdditions } from "./policy.js";
 import { addDetails, createFileOps, fileLists, formatFileLists, prepareBranch, type Preparation } from "./prepare.js";
+import { findPromptPreset } from "./presets.js";
 import { runModels, untilAborted, type Attempt, type RunOutcome } from "./run-models.js";
 import { loadPrompt, summarize } from "./summarize.js";
 import { clearDeadLock } from "./exit-lock.mjs";
@@ -391,6 +392,9 @@ export default function compactionModel(pi: ExtensionAPI): void {
   // Pi compacts mid-run when its reserveTokens says so. This covers models without that override, once the agent is idle.
   pi.on("agent_end", async (_event, ctx) => {
     if (EXIT_CHILD || thresholdRun) return;
+    // Nothing was added since the last compaction. When something was, Pi reports unknown usage until
+    // the next successful reply, so overThreshold is false after an aborted or failed turn too.
+    if (ctx.sessionManager.getLeafEntry()?.type === "compaction") return;
     const loaded = load(ctx);
     if (!loaded || !overThreshold(ctx.getContextUsage(), loaded.config.hardThresholdPercent)) return;
     thresholdRun = true;
@@ -464,6 +468,8 @@ export default function compactionModel(pi: ExtensionAPI): void {
       }
       const { config } = loaded;
       const prompt = loadPrompt(config, (message) => problems.push(message));
+      const preset = findPromptPreset(config.promptPreset);
+      const promptName = preset ? `${preset.label} (preset)` : config.promptFile ?? "custom";
       const checks = await Promise.all(config.models.map(async (entry) => {
         const reference = parseModelReference(entry.model);
         const model = reference && ctx.modelRegistry.find(reference.provider, reference.modelId);
@@ -480,7 +486,7 @@ export default function compactionModel(pi: ExtensionAPI): void {
         `Background summary: ${background}`,
         `Compact at: ${config.hardThresholdPercent === undefined ? "Pi's threshold" : `${config.hardThresholdPercent}%`} · reasons: ${config.reasons.join(", ")}`,
         `Compact on exit: ${config.compactOnExitMinTokens === undefined ? "off" : `from ${config.compactOnExitMinTokens.toLocaleString("en-US")} tokens`}`,
-        `Prompt: ${prompt ? (config.promptFile ?? "custom") : "Pi's"}`,
+        `Prompt: ${prompt ? promptName : "Pi's"}`,
         `Your overrides: ${overrides}`,
         ...(lastError ? [`Last error: ${lastError}`] : []),
         ...problems,

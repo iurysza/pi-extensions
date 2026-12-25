@@ -5,6 +5,7 @@ import {
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { isJsonObject as isRecord, readJsonObject, removeJsonFile, writeJsonObject, type JsonObject } from "../shared/json-store.js";
+import { findPromptPreset } from "./presets.js";
 
 export const COMPACTION_REASONS = ["manual", "threshold", "overflow"] as const;
 export type CompactionReason = (typeof COMPACTION_REASONS)[number];
@@ -32,9 +33,11 @@ export interface CompactionModelConfig {
   hardThresholdPercent?: number;
   /** Time limit for each model. */
   attemptTimeoutSeconds: number;
-  /** Replaces Pi's summary prompt. At most one of prompt and promptFile is set. */
+  /** Replaces Pi's summary prompt. At most one of prompt, promptFile and promptPreset is set. */
   prompt?: string;
   promptFile?: string;
+  /** ID of a curated prompt in presets.json. */
+  promptPreset?: string;
   /** On quit, compact in a detached process when context is at least this many tokens. */
   compactOnExitMinTokens?: number;
   /**
@@ -54,7 +57,7 @@ const KEY_GROUPS = [
   ["models", "model"],
   ["thinking", "thinkingLevel"],
   ["hardThresholdPercent", "thresholdPercent"],
-  ["prompt", "promptFile"],
+  ["prompt", "promptFile", "promptPreset"],
 ];
 
 function merge(global: JsonObject, project: JsonObject): JsonObject {
@@ -164,10 +167,16 @@ function parseConfig(raw: JsonObject, models: ModelEntry[], warn: Warn): Compact
 
   let prompt = parseText("prompt", raw.prompt, warn);
   let promptFile = parseText("promptFile", raw.promptFile, warn);
-  if (prompt !== undefined && promptFile !== undefined) {
-    warn("Set prompt or promptFile, not both; using Pi's prompt.");
+  let promptPreset = parseText("promptPreset", raw.promptPreset, warn);
+  if ([prompt, promptFile, promptPreset].filter((value) => value !== undefined).length > 1) {
+    warn("Set only one of prompt, promptFile and promptPreset; using Pi's prompt.");
     prompt = undefined;
     promptFile = undefined;
+    promptPreset = undefined;
+  }
+  if (promptPreset !== undefined && !findPromptPreset(promptPreset)) {
+    warn(`Unknown promptPreset '${promptPreset}'; using Pi's prompt.`);
+    promptPreset = undefined;
   }
 
   let compactOnExitMinTokens: number | undefined;
@@ -197,6 +206,7 @@ function parseConfig(raw: JsonObject, models: ModelEntry[], warn: Warn): Compact
     ...(hardThresholdPercent === undefined ? {} : { hardThresholdPercent }),
     ...(prompt === undefined ? {} : { prompt }),
     ...(promptFile === undefined ? {} : { promptFile }),
+    ...(promptPreset === undefined ? {} : { promptPreset }),
     ...(compactOnExitMinTokens === undefined ? {} : { compactOnExitMinTokens }),
   };
 }
@@ -208,7 +218,7 @@ export const SETTINGS_CHANGED_EVENT = "compaction-model:settings-changed";
  * The `compactionModel` fields chosen in the settings UI. A null turns off an
  * optional profile default: a threshold, exit compaction or the prompt.
  */
-export type CompactionOverrides = JsonObject;
+export type CompactionOverrides = JsonObject & { promptPreset?: string | null };
 
 export function overridesPath(path?: string): string {
   return path || process.env.PI_COMPACTION_MODEL_CONFIG || join(getAgentDir(), "pi-compaction-model.json");
@@ -222,7 +232,7 @@ export function writeOverrides(overrides: CompactionOverrides, path?: string): v
   writeJsonObject(overridesPath(path), overrides);
 }
 
-/** Change some fields and keep the rest. Setting `prompt` also removes `promptFile`, and so on for each key group. */
+/** Change some fields and keep the rest. Setting `prompt` also removes `promptFile` and `promptPreset`, and so on for each key group. */
 export function updateOverrides(patch: CompactionOverrides, path?: string): CompactionOverrides {
   const next = merge(readOverrides(path), patch);
   writeOverrides(next, path);

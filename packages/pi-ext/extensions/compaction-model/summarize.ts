@@ -12,6 +12,7 @@ import { compact, convertToLlm, getAgentDir, serializeConversation, type Extensi
 import type { ThinkingLevel } from "./config.js";
 import { EXTRA_INSTRUCTIONS, mergeInstructions } from "./policy.js";
 import { createFileOps, type Preparation } from "./prepare.js";
+import { findPromptPreset } from "./presets.js";
 
 type Model = NonNullable<ReturnType<ExtensionContext["modelRegistry"]["find"]>>;
 
@@ -96,10 +97,18 @@ export async function summarize(request: SummaryRequest): Promise<{ summary: str
   return { summary: result.summary, usage: result.usage };
 }
 
-/** The custom prompt, if any. A file that cannot be read warns and leaves Pi's prompt in place. */
-export function loadPrompt(config: { prompt?: string; promptFile?: string }, warn: (message: string) => void): string | undefined {
+/** The custom prompt, if any. An unreadable file or unknown preset warns and leaves Pi's prompt in place. */
+export function loadPrompt(
+  config: { prompt?: string; promptFile?: string; promptPreset?: string },
+  warn: (message: string) => void,
+): string | undefined {
   if (config.prompt) return config.prompt;
-  if (!config.promptFile) return undefined;
+  if (!config.promptFile) {
+    if (!config.promptPreset) return undefined;
+    const preset = findPromptPreset(config.promptPreset);
+    if (!preset) warn(`Unknown promptPreset '${config.promptPreset}'; using Pi's prompt.`);
+    return preset?.prompt;
+  }
   const path = resolve(getAgentDir(), config.promptFile.replace(/^~(?=\/|$)/, homedir()));
   try {
     const text = readFileSync(path, "utf8").trim();

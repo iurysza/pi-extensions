@@ -85,7 +85,7 @@ test("background preparation is off when unset, null or not below the hard thres
 test("prompt with promptFile, bad list items and bad timeouts warn and fall back", () => {
   const both = parse({ model: "a/b", prompt: "x", promptFile: "y" });
   assert.equal(both.config?.prompt ?? both.config?.promptFile, undefined);
-  assert.match(both.warnings[0], /not both/);
+  assert.match(both.warnings[0], /Set only one of/);
   const items = parse({ models: [{ thinking: "low" }, { model: "a/b" }], attemptTimeoutSeconds: 0 });
   assert.deepEqual(items.config?.models, [{ model: "a/b" }]);
   assert.equal(items.config?.attemptTimeoutSeconds, 90);

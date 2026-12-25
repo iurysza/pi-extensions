@@ -22,6 +22,7 @@ import {
 	type ModelEntry,
 	type ThinkingLevel,
 } from "../compaction-model/config.js";
+import { COMPACTION_PROMPT_PRESETS, findPromptPreset } from "../compaction-model/presets.js";
 import { loadPrompt } from "../compaction-model/summarize.js";
 import {
 	handoffConfigPath,
@@ -149,6 +150,7 @@ function compactionPage(pi: ExtensionAPI, ctx: ExtensionContext): Page {
 	};
 	const needsPrimary = "Pick a primary model first.";
 	const overrideCount = Object.keys(userOverrides).length;
+	const preset = findPromptPreset(config.promptPreset);
 
 	const editThreshold = async (key: "backgroundThresholdPercent" | "hardThresholdPercent", title: string, offLabel: string, presets: number[]) => {
 		const percent = await chooseNumber(
@@ -189,15 +191,17 @@ function compactionPage(pi: ExtensionAPI, ctx: ExtensionContext): Page {
 
 	const editPrompt = async (): Promise<Notice> => {
 		const selected = await choose(ctx, "Summary prompt", [
-			{ value: "default", label: "Use Pi default" },
-			{ value: "inline", label: "Edit custom prompt" },
-			{ value: "file", label: "Set prompt file path" },
-		], config.promptFile ? "file" : config.prompt ? "inline" : "default");
-		if (selected === "default") return save({ prompt: null, promptFile: null });
+			{ value: "default", label: "Pi default", description: "Pi's built-in summary + Hermes extras" },
+			...COMPACTION_PROMPT_PRESETS.map(({ id, label, description }) => ({ value: `preset:${id}`, label, description })),
+			{ value: "inline", label: "Edit custom prompt…" },
+			{ value: "file", label: "Set prompt file path…" },
+		], config.promptFile ? "file" : config.prompt ? "inline" : preset ? `preset:${preset.id}` : "default");
+		if (selected === "default") return save({ prompt: null, promptFile: null, promptPreset: null });
+		if (selected?.startsWith("preset:")) return save({ promptPreset: selected.slice("preset:".length) });
 		if (selected === "inline") {
-			const prompt = await ctx.ui.editor("Compaction summary prompt", config.prompt ?? "");
+			const prompt = await ctx.ui.editor("Compaction summary prompt", config.prompt ?? preset?.prompt ?? "");
 			if (prompt === undefined) return undefined;
-			return prompt.trim() ? save({ prompt }) : "Not saved: the prompt is empty. Choose \"Use Pi default\" to remove it.";
+			return prompt.trim() ? save({ prompt }) : "Not saved: the prompt is empty. Choose \"Pi default\" to remove it.";
 		}
 		if (selected === "file") {
 			const promptFile = (await ctx.ui.input("Prompt file path", config.promptFile ?? "~/.pi/agent/prompts/compaction.md"))?.trim();
@@ -305,7 +309,7 @@ function compactionPage(pi: ExtensionAPI, ctx: ExtensionContext): Page {
 			},
 			{
 				label: "Summary prompt",
-				value: config.promptFile ? `file: ${config.promptFile}` : config.prompt ? "custom inline" : "Pi default",
+				value: config.promptFile ? `file: ${config.promptFile}` : config.prompt ? "custom inline" : preset?.label ?? "Pi default",
 				help: "Instructions for the summary. The first message, file lists and session pointer are always added.",
 				opensDialog: true,
 				activate: editPrompt,

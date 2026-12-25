@@ -144,8 +144,7 @@ scenario("a summary prepared mid-run is applied mid-run, and later turns survive
       assert.equal(before, 1);
       // A split turn makes Pi's compact() call the model once per part.
       const answering = setInterval(() => { while (held.length) held.shift()!.reply("LATE"); }, 5);
-      await run;
-      clearInterval(answering);
+      try { await run; } finally { clearInterval(answering); }
       assert.match(h.compactions()[0].summary, /LATE/);
       assert.equal(h.reports()[0].attempts.length, 1);
       assert.ok(h.reports()[0].prepared.waitedMs >= 30);
@@ -177,8 +176,7 @@ scenario("a summary prepared mid-run is applied mid-run, and later turns survive
       await h.session.prompt("go");
       const job = held.shift()!;
       const answering = setInterval(() => { while (held.length) held.shift()!.reply("FOCUSED"); }, 5);
-      await h.session.compact("keep the API names");
-      clearInterval(answering);
+      try { await h.session.compact("keep the API names"); } finally { clearInterval(answering); }
       assert.equal(job.signal!.aborted, true);
       assert.match(h.compactions()[0].summary, /FOCUSED/);
       assert.ok(h.summaries.slice(1).every((s) => s.text.includes("keep the API names")));
@@ -253,6 +251,52 @@ scenario("a custom prompt makes one call and keeps the parts code owns",
     const { summary } = h.compactions()[0];
     for (const part of [/start here/, /CUSTOM/, /<modified-files>\nnative\.ts/, /<summary-note>/]) assert.match(summary, part);
   });
+
+scenario("a preset is sent to the summary model and named in the status",
+  () => ({ sizes: [1000, 56_000, 75_000, 2000], onTool: pause, settings: { promptPreset: "factory-anchored" }, answer: answerAll("ANCHORED") }),
+  async (h) => {
+    await h.session.prompt("start here");
+    assert.equal(h.summaries.length, 1);
+    assert.match(h.summaries[0].text, /## Session Intent/);
+    assert.match(h.compactions()[0].summary, /ANCHORED/);
+    assert.match(await h.status(), /^Prompt: Factory anchored \(preset\)$/m);
+    override(h, { prompt: "mine" });
+    assert.match(await h.status(), /^Prompt: custom$/m);
+    writeFileSync(join(h.dir, "p.md"), "from a file");
+    override(h, { promptFile: "p.md" });
+    assert.match(await h.status(), /^Prompt: p\.md$/m);
+    override(h, { promptPreset: null });
+    assert.match(await h.status(), /^Prompt: Pi's$/m);
+  });
+
+test("agent_end does not compact again right after a compaction", async () => {
+  const previousDir = process.env.PI_CODING_AGENT_DIR;
+  const dir = mkdtempSync(join(tmpdir(), "compaction-agent-end-"));
+  process.env.PI_CODING_AGENT_DIR = dir;
+  try {
+    writeFileSync(join(dir, "settings.json"), JSON.stringify({ compactionModel: { model: "fake/sum", hardThresholdPercent: 70 } }));
+    const handlers: Record<string, (event: object, ctx: object) => Promise<void>> = {};
+    compactionModel({ on: (name: string, handler: any) => { handlers[name] = handler; }, events: { on() {} }, registerEntryRenderer() {}, registerCommand() {} } as any);
+    let leaf = "compaction";
+    let compactions = 0;
+    const ctx = {
+      cwd: dir, hasUI: false, isProjectTrusted: () => false, isIdle: () => true,
+      getContextUsage: () => ({ tokens: 90_000, contextWindow: 100_000 }),
+      sessionManager: { getLeafEntry: () => ({ type: leaf }) },
+      compact: ({ onComplete }: any) => { compactions++; onComplete(); },
+    };
+    await handlers.agent_end({}, ctx);
+    await pause();
+    assert.equal(compactions, 0);
+    leaf = "message";
+    await handlers.agent_end({}, ctx);
+    await pause();
+    assert.equal(compactions, 1);
+  } finally {
+    if (previousDir === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previousDir;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 scenario("without a background threshold nothing runs early",
   () => ({ sizes: [1000, 56_000, 75_000, 2000], onTool: pause, settings: { backgroundThresholdPercent: null }, answer: answerAll("ON TIME") }),

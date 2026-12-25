@@ -24,6 +24,20 @@ The settings are one overlay with a Compaction and a Handoff tab. `/compact-mode
 
 Changes go to `pi-compaction-model.json` and `pi-handoff.json` in Pi's agent folder, so `agents2 apply` does not overwrite them. For compaction, the order is `settings.json`, then your changes, then a trusted project's `.pi/settings.json`; the last one wins.
 
+Summary prompt, on the Compaction tab, chooses the instructions for the summary:
+
+| Choice | Use it for |
+| --- | --- |
+| Pi default | Pi's built-in summary with a few extra rules |
+| Factory anchored | Long sessions: five fixed sections, updated in place at each compaction |
+| Claude 9-section | A thorough checkpoint that lists every user message |
+| Codex handoff | A tight engineering handoff |
+| Debug & forensics | Exact errors, repro commands and ruled-out causes |
+| Lead & multi-agent | Workers, branches, cards, threads and approvals |
+| Lean & compact | A checkpoint under 600 words |
+| Edit custom prompt… | Your own text. The editor starts with the current custom prompt or preset, so you can adapt a preset |
+| Set prompt file path… | A prompt kept in a file |
+
 ## Select a skill
 
 `/` is for commands and `$` is for skills. Typing `$` at the start of a message lists skills; picking one inserts `$name `. On send, `$name request` becomes `/skill:name request`. Text that does not name a skill, such as `$HOME`, is sent as typed. Skills and Writing style in this menu insert the same `$name` tag before the current draft, and selecting another skill replaces only that tag. For example, selecting `pr-review` while editing `Review this diff` yields `$pr-review Review this diff`.

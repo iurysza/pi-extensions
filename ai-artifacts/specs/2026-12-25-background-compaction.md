@@ -30,7 +30,7 @@ Escape stops the agent or the wait, not the job. Each drop writes a `compaction-
   "backgroundThresholdPercent": 55,  // omit or null: no background work
   "hardThresholdPercent": 70,
   "attemptTimeoutSeconds": 90,       // per model
-  "promptFile": "~/.pi/agent/prompts/compaction.md", // or "prompt", not both
+  "promptPreset": "factory-anchored", // or "prompt" or "promptFile"; only one
   "compactOnExitMinTokens": 100000
 }
 ```
@@ -41,13 +41,21 @@ After each change the UI emits `compaction-model:settings-changed`, which drops 
 
 `/compact-model prepare` starts the summary at any context size.
 
+### Summary prompt
+
+Set one of `prompt` (text), `promptFile` (path) or `promptPreset` (ID). A later layer that sets any of them replaces the earlier choice, and `null` goes back to Pi's prompt. Two of them in one layer, or an unknown ID, warn and use Pi's prompt.
+
+`presets.json` holds the presets: `factory-anchored`, `claude-9-section`, `codex-handoff`, `debug-forensics`, `lead-orchestration` and `lean-fast`. Herdr Pilot offers the same IDs and labels, so change both together. A preset holds only the summary structure. `summarize.ts` adds the tool ban and the rule for the previous summary.
+
+In the settings UI, `Edit custom prompt…` opens with the active preset's text. Saving stores it as `prompt`, so later preset changes do not reach it.
+
 The older `model`, `thinkingLevel` and `thresholdPercent` still work.
 
-`hardThresholdPercent` acts when the agent is idle. Mid-run compaction follows Pi's own `compaction.reserveTokens`, so set that to 30% of the window for a mid-run limit of 70%.
+`hardThresholdPercent` acts when the agent is idle. Mid-run compaction follows Pi's own `compaction.reserveTokens`, so set that to 30% of the window for a mid-run limit of 70%. The idle check does nothing when the last session entry is a compaction.
 
 ## Things to know
 
 - `prepare.ts` copies a private function from Pi 1.10. `prepare.test.ts` compares it with the installed original, so a Pi upgrade that changes it fails the test.
 - `pi-agy-acp` adds file activity to `event.preparation`. The hook merges those lists into the prepared summary.
-- Without a custom prompt the summary uses Pi's `compact()`. With one, `summarize.ts` makes a single call. The first user message, file lists and session pointer are added in code either way.
+- Without a custom prompt or preset the summary uses Pi's `compact()`. With one, `summarize.ts` makes a single call. The first user message, file lists and session pointer are added in code either way.
 - The summary call uses the session ID `<id>:compact`, and follow-up suggestions use `<id>:follow-up`, so a provider never mixes them with the main conversation.

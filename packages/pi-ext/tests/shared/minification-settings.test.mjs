@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { visibleWidth } from "@earendil-works/pi-tui";
+import { COMPACTION_PROMPT_PRESETS, findPromptPreset } from "../../extensions/compaction-model/presets.ts";
 import { modelItems, openMinificationSettings } from "../../extensions/shared/minification-settings.ts";
 
 const UP = "\x1b[A", DOWN = "\x1b[B", RIGHT = "\x1b[C", LEFT = "\x1b[D", ESC = "\x1b", ENTER = "\r";
@@ -36,7 +37,7 @@ async function open(t, { tab = "compaction", settings = profile, project, catalo
 		ui: {
 			notify: (message) => answers.push({ notified: message }),
 			input: async (title) => { answers.push({ title }); return ctx.answer; },
-			editor: async () => ctx.answer,
+			editor: async (_title, prefill) => { answers.push({ prefill }); return ctx.answer; },
 			custom: (factory, options) => new Promise((resolve) => {
 				const component = factory({ requestRender() {}, terminal: { rows } }, theme, {}, (value) => { stack.pop(); resolve(value); });
 				stack.push(component);
@@ -50,7 +51,7 @@ async function open(t, { tab = "compaction", settings = profile, project, catalo
 	const screen = (width = 84) => stack.at(-1).render(width).join("\n");
 	const read = (name) => (existsSync(join(root, name)) ? JSON.parse(readFileSync(join(root, name), "utf8")) : undefined);
 	return {
-		ctx, events, hidden, press, screen, finished, closed: () => closed, depth: () => stack.length,
+		ctx, events, answers, hidden, press, screen, finished, closed: () => closed, depth: () => stack.length,
 		value: (label) => screen(200).split("\n").find((line) => line.includes(` ${label} `))?.split("│").slice(-2)[0].trim(),
 		row: async (label) => { for (let i = 0; i < 12; i++) await press(UP); for (let i = 0; i < 12 && !screen().includes(`› ${label} `); i++) await press(DOWN); assert.ok(screen().includes(`› ${label} `), label); },
 		// In a picker: type the search, then Enter.
@@ -206,9 +207,44 @@ test("exit size, timeout and prompt accept text and refuse nonsense", async (t) 
 	await s.press(ENTER); await s.pick("Set prompt");
 	assert.equal(s.value("Summary prompt"), "file: /no/such/prompt.md");
 	assert.match(s.screen(), /Saved, but: Could not read/);
-	await s.press(ENTER); await s.pick("Use Pi");
+	await s.press(ENTER); await s.pick("Pi default");
 	assert.equal(s.value("Summary prompt"), "Pi default");
-	assert.deepEqual(s.compaction(), { compactOnExitMinTokens: null, attemptTimeoutSeconds: 45, prompt: null, promptFile: null });
+	assert.deepEqual(s.compaction(), { compactOnExitMinTokens: null, attemptTimeoutSeconds: 45, prompt: null, promptFile: null, promptPreset: null });
+});
+
+test("a prompt preset can be chosen, forked and cleared", async (t) => {
+	const s = await open(t, { settings: { ...profile, promptFile: "p.md" } });
+	const preset = findPromptPreset("factory-anchored");
+	await s.row("Summary prompt");
+	assert.equal(s.value("Summary prompt"), "file: p.md");
+	await s.press(ENTER);
+	for (const { label } of COMPACTION_PROMPT_PRESETS) assert.ok(s.screen().includes(label), label);
+	assert.match(s.screen(), /Pi's built-in summary \+ Hermes extras/);
+	assert.match(s.screen(), /Edit custom prompt…/);
+	assert.match(s.screen(), /Set prompt file path…/);
+	await s.pick("Factory anchored");
+	assert.deepEqual(s.compaction(), { promptPreset: "factory-anchored" });
+	assert.equal(s.value("Summary prompt"), "Factory anchored");
+
+	// A cancelled edit keeps the preset; a saved one replaces it.
+	s.ctx.answer = undefined;
+	await s.press(ENTER);
+	assert.match(s.screen(), /> Factory anchored/);
+	await s.pick("Edit custom");
+	assert.deepEqual(s.answers.at(-1), { prefill: preset.prompt });
+	assert.deepEqual(s.compaction(), { promptPreset: "factory-anchored" });
+	s.ctx.answer = "FORKED";
+	await s.press(ENTER); await s.pick("Edit custom");
+	assert.deepEqual(s.compaction(), { prompt: "FORKED" });
+	assert.equal(s.value("Summary prompt"), "custom inline");
+	await s.press(ENTER); await s.pick("Edit custom");
+	assert.deepEqual(s.answers.at(-1), { prefill: "FORKED" });
+
+	await s.press(ENTER); await s.pick("Lean");
+	assert.deepEqual(s.compaction(), { promptPreset: "lean-fast" });
+	await s.press(ENTER); await s.pick("Pi default");
+	assert.deepEqual(s.compaction(), { prompt: null, promptFile: null, promptPreset: null });
+	assert.equal(s.value("Summary prompt"), "Pi default");
 });
 
 test("without a primary model, the rows that need one say so", async (t) => {
