@@ -1,92 +1,55 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createLocalBashOperations } from "@earendil-works/pi-coding-agent";
-import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 
-const SECRETS_PATH = path.join(homedir(), ".config", "ai", "secrets.env");
-const OLD_SECRETS_PATH = path.join(homedir(), ".config", "opencode", "secrets.env");
-const SECRETS_DIR = path.dirname(SECRETS_PATH);
+import { isEnvDumpCommand } from "./env-dump.ts";
+import { parseEnvFile, parseShellEnvFile } from "./parse.ts";
+import { collectSecretEnv, createRedactor, mergeSecrets, redactSecrets } from "./redact.ts";
+import type { SecretMap } from "./redact.ts";
 
-const BLOCKED_PATHS = [
-  SECRETS_PATH,
-  SECRETS_DIR,
-  OLD_SECRETS_PATH,
-  "~/.config/ai/secrets.env",
-  "~/.config/ai",
-  "~/.config/opencode/secrets.env",
-];
-const BLOCKED_MARKERS = [".config/ai", "secrets.env"];
+export { isEnvDumpCommand, parseEnvFile, parseShellEnvFile, redactSecrets };
 
-export function parseEnvFile(filePath: string): Record<string, string> {
-  const env: Record<string, string> = {};
-  try {
-    const content = readFileSync(filePath, "utf-8");
-    for (const line of content.split("\n")) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith("#")) continue;
-      const eq = trimmed.indexOf("=");
-      if (eq === -1) continue;
-      const key = trimmed.slice(0, eq).trim();
-      let value = trimmed.slice(eq + 1).trim();
-      if (
-        (value.startsWith('"') && value.endsWith('"')) ||
-        (value.startsWith("'") && value.endsWith("'"))
-      ) {
-        value = value.slice(1, -1);
-      }
-      if (key) env[key] = value;
-    }
-  } catch {
-    // ignore missing or unreadable file
-  }
-  return env;
+// `.config/ai` covers the whole directory. Bare file names catch relative access
+// such as `cd ~/.config/zsh && cat <file>`, in any home and with or without `~`.
+const BLOCKED_MARKERS = [".config/ai", "secrets.env", ".secrets.zsh", "cursor-session.env"];
+
+/**
+ * Only the shared AI file is injected. pi-token-tank loads first and deletes
+ * CURSOR_SESSION_TOKEN from process.env so child processes never inherit it;
+ * injecting the other files would put it back.
+ */
+export function loadSecretFiles(home: string = homedir()): {
+  injected: Record<string, string>;
+  redactOnly: SecretMap;
+} {
+  const config = path.join(home, ".config");
+  return {
+    injected: parseEnvFile(path.join(config, "ai", "secrets.env")),
+    redactOnly: mergeSecrets(
+      parseShellEnvFile(path.join(config, "zsh", ".secrets.zsh")),
+      parseEnvFile(path.join(config, "pi", "cursor-session.env")),
+    ),
+  };
 }
 
 export function isSecretsPath(str: string): boolean {
   if (!str || typeof str !== "string") return false;
-  const home = homedir();
-  const normalized = str.replace(/(^|[\s"'=(:])~(?=\/|$)/g, `$1${home}`);
-  return (
-    BLOCKED_PATHS.some((p) => str.includes(p) || normalized.includes(p)) ||
-    BLOCKED_MARKERS.some((p) => str.includes(p) || normalized.includes(p))
-  );
+  return BLOCKED_MARKERS.some((marker) => str.includes(marker));
 }
 
-export function isEnvDumpCommand(command: string): boolean {
-  const trimmed = command.trim();
-  const exact = ["env", "printenv", "export -p", "set"];
-  if (exact.includes(trimmed)) return true;
-  if (/^\s*env\s*\|/.test(trimmed)) return true;
-  if (/^\s*printenv\s*\|/.test(trimmed)) return true;
-  return false;
-}
+/**
+ * @param secrets values to inject into Pi and user shell commands, and to redact
+ * @param redactOnly further values to redact, never injected
+ */
+export function registerSecretEnv(
+  pi: ExtensionAPI,
+  secrets: Record<string, string>,
+  redactOnly: SecretMap = {},
+) {
+  // Read inherited values before the merge below can overwrite them.
+  const redact = createRedactor(mergeSecrets(collectSecretEnv(process.env), redactOnly, secrets));
 
-export function redactSecrets(text: string, secrets: Record<string, string>): string {
-  let out = text;
-  for (const [key, value] of Object.entries(secrets)) {
-    if (value && value.length >= 3) {
-      try {
-        const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        out = out.replace(new RegExp(escaped, "g"), "[REDACTED]");
-      } catch {
-        // ignore regex errors
-      }
-    }
-    try {
-      const keyEscaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      out = out.replace(
-        new RegExp(`(^|\\s)${keyEscaped}=\\S+`, "gm"),
-        (_match, prefix) => `${prefix}${key}=[REDACTED]`
-      );
-    } catch {
-      // ignore regex errors
-    }
-  }
-  return out;
-}
-
-export function registerSecretEnv(pi: ExtensionAPI, secrets: Record<string, string>) {
   // Inject into process.env so Pi providers and other extensions can use keys
   Object.assign(process.env, secrets);
 
@@ -123,7 +86,7 @@ export function registerSecretEnv(pi: ExtensionAPI, secrets: Record<string, stri
     let changed = false;
     const content = event.content.map((item: any) => {
       if (item?.type !== "text" || typeof item.text !== "string") return item;
-      const text = redactSecrets(item.text, secrets);
+      const text = redact(item.text);
       if (text === item.text) return item;
       changed = true;
       return { ...item, text };
@@ -149,5 +112,6 @@ export function registerSecretEnv(pi: ExtensionAPI, secrets: Record<string, stri
 }
 
 export default function secretEnvExtension(pi: ExtensionAPI) {
-  registerSecretEnv(pi, parseEnvFile(SECRETS_PATH));
+  const { injected, redactOnly } = loadSecretFiles();
+  registerSecretEnv(pi, injected, redactOnly);
 }
