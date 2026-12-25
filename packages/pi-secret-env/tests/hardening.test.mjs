@@ -5,10 +5,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import {
+import secretEnvExtension, {
   isEnvDumpCommand,
   isSecretsPath,
   loadSecretFiles,
+  parseShellEnvFile,
   redactSecrets,
   registerSecretEnv,
 } from "../src/index.ts";
@@ -29,7 +30,9 @@ function withHome(files, run) {
 }
 
 const parseZsh = (content) =>
-  withHome({ "zsh/.secrets.zsh": content }, (home) => loadSecretFiles(home)[1]);
+  withHome({ "zsh/.secrets.zsh": content }, (home) =>
+    parseShellEnvFile(path.join(home, ".config", "zsh", ".secrets.zsh")),
+  );
 
 test("parses shell assignments without executing them", () => {
   const parsed = parseZsh(
@@ -75,16 +78,60 @@ test("loads every secret file and tolerates missing ones", () => {
     "pi/cursor-session.env": 'export CURSOR_SESSION_TOKEN="fake-cursor%3A%3Asession"\n',
   };
   withHome(files, (home) => {
-    const loaded = loadSecretFiles(home);
-    assert.deepEqual(Object.assign({}, ...loaded), {
-      SHARED_API_KEY: "fake-from-ai",
-      SPACED: "fake a # b",
-      CURSOR_SESSION_TOKEN: "fake-cursor%3A%3Asession",
+    const { injected, redactOnly } = loadSecretFiles(home);
+    assert.deepEqual(injected, { SHARED_API_KEY: "fake-from-ai", SPACED: "fake a # b" });
+    assert.deepEqual(redactOnly, {
+      SHARED_API_KEY: ["fake-from-zsh"],
+      CURSOR_SESSION_TOKEN: ["fake-cursor%3A%3Asession"],
     });
-    const out = redactSecrets("x fake-from-ai y fake-from-zsh z", mergeSecrets(...loaded));
+    const out = redactSecrets(
+      "x fake-from-ai y fake-from-zsh z",
+      mergeSecrets(injected, redactOnly),
+    );
     assert.equal(out, "x [REDACTED] y [REDACTED] z");
   });
-  withHome({}, (home) => assert.deepEqual(Object.assign({}, ...loadSecretFiles(home)), {}));
+  withHome({}, (home) =>
+    assert.deepEqual(loadSecretFiles(home), { injected: {}, redactOnly: {} }),
+  );
+});
+
+test("injects only the shared AI file and redacts the others", async () => {
+  const ai = `FAKE_AI_${process.pid}`;
+  const zsh = `FAKE_ZSH_${process.pid}`;
+  const cursor = `CURSOR_SESSION_FAKE_${process.pid}`;
+  const files = {
+    "ai/secrets.env": `${ai}=fake-ai-value\n`,
+    "zsh/.secrets.zsh": `export ${zsh}='fake-zsh-value'\n`,
+    "pi/cursor-session.env": `${cursor}=fake-cursor-value\n`,
+  };
+  const handlers = new Map();
+  const realHome = process.env.HOME;
+  try {
+    withHome(files, (home) => {
+      process.env.HOME = home; // os.homedir() reads it, so no real file is touched
+      secretEnvExtension({ on: (name, fn) => handlers.set(name, fn) });
+    });
+    assert.equal(process.env[ai], "fake-ai-value");
+    assert.equal(zsh in process.env, false);
+    assert.equal(cursor in process.env, false);
+
+    let output = "";
+    await handlers.get("user_bash")({}).operations.exec(
+      `echo "\${${ai}-unset} \${${zsh}-unset} \${${cursor}-unset}"`,
+      tmpdir(),
+      { env: { PATH: process.env.PATH }, onData: (chunk) => (output += chunk) },
+    );
+    assert.equal(output.trim(), "fake-ai-value unset unset");
+
+    const result = await handlers.get("tool_result")({
+      content: [{ type: "text", text: "fake-ai-value fake-zsh-value fake-cursor-value ok" }],
+    });
+    assert.equal(result.content[0].text, "[REDACTED] [REDACTED] [REDACTED] ok");
+  } finally {
+    if (realHome === undefined) delete process.env.HOME;
+    else process.env.HOME = realHome;
+    for (const key of [ai, zsh, cursor]) delete process.env[key];
+  }
 });
 
 test("collects secret-shaped environment variables only", () => {

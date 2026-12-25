@@ -25,15 +25,15 @@ OTHER_KEY=value
 The extension accepts normal `KEY=value` entries and quoted values. A missing
 or unreadable file changes nothing: Pi continues normally.
 
-It also loads these optional files:
+It also reads these optional files, only to redact their values. It never
+injects them into Pi or shell commands:
 
 | File | Format |
 | --- | --- |
 | `~/.config/zsh/.secrets.zsh` | Shell assignments, with or without `export`. Never executed: values that need expansion (`$VAR`, `$(cmd)`) are skipped. |
 | `~/.config/pi/cursor-session.env` | Same as `secrets.env`. |
 
-If a key repeats, `secrets.env` wins, then `.secrets.zsh`. File values replace
-variables that Pi inherited.
+Values from `secrets.env` replace variables that Pi inherited.
 
 ## Protection
 
@@ -48,7 +48,7 @@ Secret Env:
   results. Values shorter than 6 characters are only redacted as `KEY=value`;
 - redacts secret-like `KEY=value` pairs, URL query credentials and `Bearer`
   tokens, even when the value is unknown; and
-- makes loaded values available to Pi and user `!` or `!!` commands.
+- makes `secrets.env` values available to Pi and user `!` or `!!` commands.
 
 This is a guardrail, not a sandbox. Streaming or partial renderers can expose
 output before final-result redaction runs. Never ask a tool to print a

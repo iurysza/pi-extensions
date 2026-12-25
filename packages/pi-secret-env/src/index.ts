@@ -14,14 +14,23 @@ export { isEnvDumpCommand, parseEnvFile, parseShellEnvFile, redactSecrets };
 // such as `cd ~/.config/zsh && cat <file>`, in any home and with or without `~`.
 const BLOCKED_MARKERS = [".config/ai", "secrets.env", ".secrets.zsh", "cursor-session.env"];
 
-/** Secret files in precedence order: a later file wins when a key repeats. */
-export function loadSecretFiles(home: string = homedir()): Record<string, string>[] {
+/**
+ * Only the shared AI file is injected. pi-token-tank loads first and deletes
+ * CURSOR_SESSION_TOKEN from process.env so child processes never inherit it;
+ * injecting the other files would put it back.
+ */
+export function loadSecretFiles(home: string = homedir()): {
+  injected: Record<string, string>;
+  redactOnly: SecretMap;
+} {
   const config = path.join(home, ".config");
-  return [
-    parseEnvFile(path.join(config, "pi", "cursor-session.env")),
-    parseShellEnvFile(path.join(config, "zsh", ".secrets.zsh")),
-    parseEnvFile(path.join(config, "ai", "secrets.env")),
-  ];
+  return {
+    injected: parseEnvFile(path.join(config, "ai", "secrets.env")),
+    redactOnly: mergeSecrets(
+      parseShellEnvFile(path.join(config, "zsh", ".secrets.zsh")),
+      parseEnvFile(path.join(config, "pi", "cursor-session.env")),
+    ),
+  };
 }
 
 export function isSecretsPath(str: string): boolean {
@@ -103,7 +112,6 @@ export function registerSecretEnv(
 }
 
 export default function secretEnvExtension(pi: ExtensionAPI) {
-  const files = loadSecretFiles();
-  // Files can disagree on a key. Inject the winner, redact every value.
-  registerSecretEnv(pi, Object.assign({}, ...files), mergeSecrets(...files));
+  const { injected, redactOnly } = loadSecretFiles();
+  registerSecretEnv(pi, injected, redactOnly);
 }
