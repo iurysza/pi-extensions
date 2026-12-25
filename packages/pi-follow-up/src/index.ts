@@ -161,10 +161,10 @@ export async function generateSuggestions(
   completeRequest?: CompleteRequest,
 ): Promise<readonly string[] | undefined> {
   const model = ctx.modelRegistry.find(config.provider, config.model);
-  if (!model) return undefined;
+  if (!model) throw new Error("model not found");
 
   const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
-  if (!auth.ok) return undefined;
+  if (!auth.ok) throw new Error(`auth failed: ${"error" in auth ? auth.error : "unknown error"}`);
   // Through the registry, not pi-ai's global complete(): only the registry
   // knows extension providers such as claude-code.
   const request: CompleteRequest = completeRequest ??
@@ -177,6 +177,8 @@ export async function generateSuggestions(
           signal: options.signal,
           reasoning: options.reasoningEffort,
           toolChoice: options.toolChoice,
+          // pi-agy-acp refuses unknown IDs when sessions share a process.
+          sessionId: `${ctx.sessionManager.getSessionId()}:follow-up`,
         })
         .result());
   const response = await request(
@@ -200,6 +202,7 @@ export async function generateSuggestions(
     },
   );
   if (response.stopReason === "aborted") return undefined;
+  if (response.stopReason === "error") throw new Error(response.errorMessage || "unknown provider error");
   return parseSuggestions(suggestionToolArguments(response), config.count);
 }
 
@@ -221,6 +224,16 @@ export function registerFollowUp(
   let generation = 0;
   let activeController: AbortController | undefined;
   let unsubscribeInput: (() => void) | undefined;
+  // Models already reported as failing in this session.
+  const warned = new Set<string>();
+
+  function warnOnce(ctx: ExtensionContext, error: unknown): void {
+    const model = `${config.provider}/${config.model}`;
+    if (warned.has(model)) return;
+    warned.add(model);
+    const message = error instanceof Error ? error.message : String(error);
+    ctx.ui.notify(`Follow-up suggestions failed with ${model}: ${message}`, "warning");
+  }
 
   function clear(ctx: ExtensionContext): void {
     generation += 1;
@@ -300,6 +313,7 @@ export function registerFollowUp(
 
   pi.on("session_start", (_event, ctx) => {
     clear(ctx);
+    warned.clear();
     unsubscribeInput?.();
     if (ctx.mode === "tui") {
       unsubscribeInput = ctx.ui.onTerminalInput((data) => handleTerminalInput(ctx, data));
@@ -335,11 +349,12 @@ export function registerFollowUp(
         activeController = undefined;
         renderWidget(ctx, suggestions, selectedIndex);
       })
-      .catch(() => {
-        if (generation === generationAtStart && activeController === controller) {
-          activeController = undefined;
-        }
-        // Suggestions are optional. Failures stay silent.
+      .catch((error) => {
+        // Cancelled by new input or shutdown: not a failure, and ctx may be stale.
+        if (controller.signal.aborted || generation !== generationAtStart) return;
+        activeController = undefined;
+        // Suggestions are optional, so say it once and leave the session alone.
+        warnOnce(ctx, error);
       });
   });
 

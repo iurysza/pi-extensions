@@ -293,13 +293,21 @@ test("wraps long suggestions with aligned continuation lines", async () => {
   assert.doesNotMatch(lines.join("\n"), /1\/2/);
 });
 
-test("remains silent when optional generation fails or is below threshold", async () => {
+test("warns once per session when generation fails, and never below threshold", async () => {
   const failures = createHarness({ generator: async () => { throw new Error("network"); } });
   await failures.fire("session_start");
   await failures.fire("agent_settled");
   await flush();
   assert.equal(failures.widgets.at(-1).content, undefined);
-  assert.deepEqual(failures.notifications, []);
+  const warning = { text: `Follow-up suggestions failed with ${DEFAULT_CONFIG.provider}/${DEFAULT_CONFIG.model}: network`, type: "warning" };
+  assert.deepEqual(failures.notifications, [warning]);
+  await failures.fire("agent_settled");
+  await flush();
+  assert.equal(failures.notifications.length, 1, "later failures stay silent");
+  await failures.fire("session_start");
+  await failures.fire("agent_settled");
+  await flush();
+  assert.deepEqual(failures.notifications, [warning, warning], "a new session warns again");
 
   let requests = 0;
   const skipped = createHarness({
@@ -311,6 +319,33 @@ test("remains silent when optional generation fails or is below threshold", asyn
   await flush();
   assert.equal(requests, 0, "a short answer never pays for a helper request");
   assert.equal(skipped.widgets.at(-1).content, undefined);
+});
+
+test("a request cancelled by new input does not warn", async () => {
+  const gate = deferred();
+  const h = createHarness({ generator: async () => gate.promise });
+  await h.fire("session_start");
+  await h.fire("agent_settled");
+  await h.fire("input");
+  gate.reject(new Error("aborted"));
+  await flush();
+  assert.deepEqual(h.notifications, []);
+});
+
+test("uses its own session ID and reports provider errors", async () => {
+  const seen = [];
+  const reply = { ...assistant(""), content: [], stopReason: "error", errorMessage: "no caller tools" };
+  const ctx = {
+    sessionManager: { getSessionId: () => "s1" },
+    modelRegistry: {
+      find: () => ({}),
+      getApiKeyAndHeaders: async () => ({ ok: true }),
+      streamSimple(_model, _context, options) { seen.push(options); return { result: async () => reply }; },
+    },
+  };
+  await assert.rejects(generateSuggestions(ctx, DEFAULT_CONFIG, [], new AbortController().signal), /no caller tools/);
+  assert.equal(seen[0].sessionId, "s1:follow-up");
+  assert.equal(seen[0].toolChoice, "required");
 });
 
 test("removes the widget and input listener at session shutdown", async () => {

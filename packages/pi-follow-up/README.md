@@ -68,7 +68,11 @@ triggering response.
 
 The helper uses the configured provider and model. It never falls back to the
 active chat model. Generation runs asynchronously. Failures and stale results
-do not interrupt the session.
+do not interrupt the session. The first failure in a session shows a warning with
+the provider's error; later ones stay silent.
+
+The model must support tool calls that Pi did not register. Antigravity (`agy/`)
+models do not.
 
 Suggestions appear in Pi's supported widget area above the editor. They are not
 added to the conversation or sent to the model.
