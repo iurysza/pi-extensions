@@ -665,6 +665,7 @@ acpDriver.onTurnEnd = onTurnEnd;
 		roster,
 		gateUnavailable: () => gateUnavailable,
 		pendingCompactionHandoff,
+			isRegisteredTool: (name) => pi.getAllTools().some((tool) => tool.name === name),
 			hasActiveTool: (name) => !hiddenBridgeTools.has(name) && pi.getActiveTools().includes(name),
 log: fileLog.log.bind(fileLog),
 	});

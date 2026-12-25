@@ -19,6 +19,7 @@ export function warnToastText(event: string, data: unknown): string | undefined 
 	// block carries real crashes.
 	if (event === "stall") return "Antigravity stalled with no output; the turn was stopped";
 	if (event === "timeout") return "Antigravity turn timed out";
+	if (event === "turn-error" && d.reason === "caller-scoped-tools-unsupported") return String(d.message);
 	if (event === "turn-error") return `Antigravity turn issue: ${String(d.reason ?? "unknown")}`;
 	return undefined;
 }

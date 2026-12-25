@@ -84,6 +84,34 @@ export function _resetObservationalMemoryWarnedForTesting(): void {
 	warnedObservationalMemoryMismatch = false;
 }
 
+/** Names of the tools that belong to the caller instead of Pi, when a request
+ *  cannot work without them. Empty for normal agent turns: those offer at least
+ *  one registered Pi tool and never force a tool call. */
+export function callerScopedTools(
+	context: TranscriptContext,
+	options: unknown,
+	isRegistered: ((name: string) => boolean) | undefined,
+): string[] {
+	const names = getCurrentTools(context.messages).map((t) => t.name);
+	if (names.length === 0) return [];
+	if ((options as { toolChoice?: unknown } | undefined)?.toolChoice === "required") return names;
+	if (!isRegistered) return [];
+	try {
+		return names.some((name) => isRegistered(name)) ? [] : names;
+	} catch {
+		// A stale pi handle knows nothing, so let the turn run.
+		return [];
+	}
+}
+
+/** Tool sets already warned about in this process; repeats only reach the debug log. */
+const warnedCallerScopedTools = new Set<string>();
+
+/** Reset latch for unit testing. */
+export function _resetCallerScopedWarnedForTesting(): void {
+	warnedCallerScopedTools.clear();
+}
+
 /** Per-session mid-park steering cursor: the context length the current turn
  *  was dispatched with, and the transcript index past the last steer actually
  *  delivered to agy. The moving first-pending-toolResult anchor alone misses
@@ -723,6 +751,9 @@ export interface StreamSimpleDeps {
 	/** Live pi-side tool visibility (extension wiring). Lets prompt text
 	 *  adapt to the catalog the engine actually got; omitted in tests,
 	 *  which reads as "the configured mode is authoritative". */
+	/** Every tool Pi knows in this session, active or not. Tells a normal turn
+	 *  whose tools the user hid from the bridge apart from a caller's own tools. */
+	isRegisteredTool?: (name: string) => boolean;
 	hasActiveTool?: (name: string) => boolean;
 	/** Per-provider handoff runtime: the mode each session key's last
 	 *  dispatched turn used (continuations must settle under the same
@@ -2792,6 +2823,21 @@ export function createStreamSimple(
 			const partial = newAssistant(model);
 			const blocks: BlockState = { partial, textIdx: null, thinkingIdx: null, started: false };
 			finalize(stream, blocks, "stop");
+			return stream;
+		}
+
+		// Other callers with their own tools (pi-follow-up's follow_up_suggestions) hit
+		// the same limit. Unlike OM they need to hear about it, so fail with an error.
+		const callerTools = callerScopedTools(context, options, deps.isRegisteredTool ?? deps.hasActiveTool);
+		if (callerTools.length > 0) {
+			const names = callerTools.join(", ");
+			const message = `Antigravity models cannot run caller-scoped tools (${names}). Pick a model with native tool calling (for example claude-code/claude-haiku-5-5) in settings.json.`;
+			const repeat = warnedCallerScopedTools.has(names);
+			warnedCallerScopedTools.add(names);
+			deps.log?.("turn-error", { reason: "caller-scoped-tools-unsupported", tools: callerTools, message }, repeat ? "debug" : "warn");
+			const partial = newAssistant(model);
+			const blocks: BlockState = { partial, textIdx: null, thinkingIdx: null, started: false };
+			finalize(stream, blocks, "error", message);
 			return stream;
 		}
 
