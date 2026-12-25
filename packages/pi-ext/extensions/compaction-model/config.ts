@@ -1,8 +1,10 @@
+import { join } from "node:path";
 import {
   getAgentDir,
   SettingsManager,
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
+import { isJsonObject as isRecord, readJsonObject, removeJsonFile, writeJsonObject, type JsonObject } from "../shared/json-store.js";
 
 export const COMPACTION_REASONS = ["manual", "threshold", "overflow"] as const;
 export type CompactionReason = (typeof COMPACTION_REASONS)[number];
@@ -45,14 +47,9 @@ export interface CompactionModelConfig {
 export const DEFAULT_ATTEMPT_TIMEOUT_SECONDS = 90;
 export const DEFAULT_SUMMARY_MAX_TOKENS = 24_000;
 
-type UnknownRecord = Record<string, unknown>;
 type Warn = (message: string) => void;
 
-function isRecord(value: unknown): value is UnknownRecord {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/** Keys that set the same thing. A project value replaces the whole group, not just its own key. */
+/** Keys that set the same thing. A value in a later layer replaces the whole group, not just its own key. */
 const KEY_GROUPS = [
   ["models", "model"],
   ["thinking", "thinkingLevel"],
@@ -60,7 +57,7 @@ const KEY_GROUPS = [
   ["prompt", "promptFile"],
 ];
 
-function merge(global: UnknownRecord, project: UnknownRecord): UnknownRecord {
+function merge(global: JsonObject, project: JsonObject): JsonObject {
   const base = { ...global };
   for (const group of KEY_GROUPS) {
     if (group.some((key) => project[key] !== undefined)) for (const key of group) delete base[key];
@@ -76,7 +73,7 @@ function parseThinking(value: unknown, warn: Warn): ThinkingLevel | undefined {
 }
 
 /** `model` with `thinkingLevel` or `thinking` is the older form of a one-item `models`. */
-function parseModels(raw: UnknownRecord, warn: Warn): ModelEntry[] {
+function parseModels(raw: JsonObject, warn: Warn): ModelEntry[] {
   const list = raw.models ?? [{ model: raw.model, thinking: raw.thinking ?? raw.thinkingLevel }];
   if (!Array.isArray(list)) return [];
   return list.flatMap((item): ModelEntry[] => {
@@ -129,7 +126,10 @@ export function resolveConfig(
     }
     return null;
   }
+  return parseConfig(raw, models, warn);
+}
 
+function parseConfig(raw: JsonObject, models: ModelEntry[], warn: Warn): CompactionModelConfig {
   let reasons: CompactionReason[] = [...COMPACTION_REASONS];
   if (raw.reasons !== undefined) {
     if (
@@ -171,7 +171,7 @@ export function resolveConfig(
   }
 
   let compactOnExitMinTokens: number | undefined;
-  if (raw.compactOnExitMinTokens !== undefined) {
+  if (raw.compactOnExitMinTokens !== undefined && raw.compactOnExitMinTokens !== null) {
     if (typeof raw.compactOnExitMinTokens === "number" && raw.compactOnExitMinTokens > 0) {
       compactOnExitMinTokens = raw.compactOnExitMinTokens;
     } else {
@@ -201,23 +201,103 @@ export function resolveConfig(
   };
 }
 
+/** Announces that the settings UI wrote or reset the override file. */
+export const SETTINGS_CHANGED_EVENT = "compaction-model:settings-changed";
+
+/**
+ * The `compactionModel` fields chosen in the settings UI. A null turns off an
+ * optional profile default: a threshold, exit compaction or the prompt.
+ */
+export type CompactionOverrides = JsonObject;
+
+export function overridesPath(path?: string): string {
+  return path || process.env.PI_COMPACTION_MODEL_CONFIG || join(getAgentDir(), "pi-compaction-model.json");
+}
+
+export function readOverrides(path?: string, warn?: Warn): CompactionOverrides {
+  return readJsonObject(overridesPath(path), warn);
+}
+
+export function writeOverrides(overrides: CompactionOverrides, path?: string): void {
+  writeJsonObject(overridesPath(path), overrides);
+}
+
+/** Change some fields and keep the rest. Setting `prompt` also removes `promptFile`, and so on for each key group. */
+export function updateOverrides(patch: CompactionOverrides, path?: string): CompactionOverrides {
+  const next = merge(readOverrides(path), patch);
+  writeOverrides(next, path);
+  return next;
+}
+
+export function resetOverrides(path?: string): void {
+  removeJsonFile(overridesPath(path));
+}
+
+function withOverrides(globalSection: unknown, overrides: CompactionOverrides | undefined): unknown {
+  if (!overrides || Object.keys(overrides).length === 0) return globalSection;
+  // A profile that says `false` stays off until an override says `enabled: true`.
+  const base = isRecord(globalSection) ? globalSection : globalSection === false ? { enabled: false } : {};
+  return merge(base, overrides);
+}
+
+/** Profile defaults, then the user's overrides, then the project. Later layers win. */
+export function resolveLayeredConfig(
+  globalSettings: unknown,
+  overrides: CompactionOverrides | undefined,
+  projectSettings: unknown,
+  warn?: Warn,
+): CompactionModelConfig | null {
+  return resolveConfig({ compactionModel: withOverrides(section(globalSettings), overrides) }, projectSettings, warn);
+}
+
 export interface LoadedConfig {
   config: CompactionModelConfig;
   /** Pi's own compaction settings for the session model. */
   compaction: ReturnType<SettingsManager["getCompactionSettings"]>;
 }
 
-export function loadConfig(ctx: ExtensionContext, warn?: Warn): LoadedConfig | null {
-  const settings = SettingsManager.create(ctx.cwd, getAgentDir(), {
-    projectTrusted: ctx.isProjectTrusted(),
-  });
+type ConfigContext = Pick<ExtensionContext, "cwd" | "isProjectTrusted" | "model">;
 
-  const config = resolveConfig(
-    settings.getGlobalSettings(),
-    ctx.isProjectTrusted() ? settings.getProjectSettings() : undefined,
-    warn,
-  );
-  return config && { config, compaction: settings.getCompactionSettings(ctx.model) };
+function openSettings(ctx: ConfigContext) {
+  const trusted = ctx.isProjectTrusted();
+  const manager = SettingsManager.create(ctx.cwd, getAgentDir(), { projectTrusted: trusted });
+  return { manager, global: manager.getGlobalSettings(), project: trusted ? manager.getProjectSettings() : undefined };
+}
+
+export function loadConfig(ctx: ConfigContext, warn?: Warn, path?: string): LoadedConfig | null {
+  const { manager, global, project } = openSettings(ctx);
+  const config = resolveLayeredConfig(global, readOverrides(path, warn), project, warn);
+  return config && { config, compaction: manager.getCompactionSettings(ctx.model) };
+}
+
+export interface ConfigInspection {
+  /** What compaction uses in this project. Null when it uses the session model. */
+  effective: CompactionModelConfig | null;
+  /** What the profile alone would give. */
+  profileDefaults: CompactionModelConfig | null;
+  userOverrides: CompactionOverrides;
+  hasProjectOverride: boolean;
+  /**
+   * Profile plus overrides, without the project: the values the UI edits.
+   * Filled in even while the custom model is off; `models` may be empty.
+   */
+  editable: CompactionModelConfig & { enabled: boolean };
+}
+
+export function inspectConfig(ctx: ConfigContext, path?: string): ConfigInspection {
+  const quiet = () => {};
+  const { global, project } = openSettings(ctx);
+  const userOverrides = readOverrides(path);
+  const layered = withOverrides(section(global), userOverrides);
+  const raw = isRecord(layered) ? layered : {};
+  const models = parseModels(raw, quiet);
+  return {
+    effective: resolveLayeredConfig(global, userOverrides, project, quiet),
+    profileDefaults: resolveConfig(global, undefined, quiet),
+    userOverrides,
+    hasProjectOverride: section(project) !== undefined,
+    editable: { ...parseConfig(raw, models, quiet), enabled: models.length > 0 && raw.enabled !== false },
+  };
 }
 
 export function parseModelReference(reference: string): { provider: string; modelId: string } | null {

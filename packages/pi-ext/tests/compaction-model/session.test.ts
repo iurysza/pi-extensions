@@ -35,6 +35,7 @@ async function start(options: { sizes: number[]; settings?: object; onTool?: (ca
   const statuses: (string | undefined)[] = [];
   let agentCalls = 0;
   let toolCalls = 0;
+  let bus: any;
   let ctx: any;
 
   const stream = (model: any, context: any, streamOptions: any) => {
@@ -62,6 +63,7 @@ async function start(options: { sizes: number[]; settings?: object; onTool?: (ca
   };
 
   const harness = (pi: any) => {
+    bus = pi.events;
     pi.registerProvider("fake", { baseUrl: "http://x", apiKey: "x", api: "fake-api", streamSimple: stream,
       models: ["agent", "sum", "sum2"].map((id) => ({ id, name: id, reasoning: false, input: ["text"], cost, contextWindow: 100_000, maxTokens: 1000 })) });
     pi.registerTool({ name: "read", label: "read", description: "read", parameters: { type: "object", properties: { path: { type: "string" } } },
@@ -87,6 +89,8 @@ async function start(options: { sizes: number[]; settings?: object; onTool?: (ca
     reports: () => custom(ENTRY_TYPE),
     unused: () => custom(UNUSED_ENTRY_TYPE),
     compactions: () => session.sessionManager.getEntries().filter((e: any) => e.type === "compaction") as any[],
+    dir,
+    settingsChanged: () => bus.emit("compaction-model:settings-changed", {}),
     status: async () => { notices.length = 0; await session.prompt("/compact-model"); return notices[0]; },
     async close() {
       session.dispose();
@@ -257,4 +261,73 @@ scenario("without a background threshold nothing runs early",
     assert.match(h.compactions()[0].summary, /ON TIME/);
     assert.equal(h.reports()[0].prepared, undefined);
     assert.ok(!h.statuses.includes("summary: preparing"));
+  });
+
+const override = (h: Harness, value: object) => writeFileSync(join(h.dir, "pi-compaction-model.json"), JSON.stringify(value));
+
+scenario("prepare writes the summary on demand, and compaction uses it",
+  () => ({ sizes: [1000, 20_000, 21_000], onTool: pause, answer: (c) => { if (c.model !== "agent") setTimeout(() => c.reply("ON DEMAND"), 30); } }),
+  async (h) => {
+    await h.session.prompt("/compact-model prepare");
+    assert.match(h.notices.at(-1)!, /Nothing to prepare/);
+    await h.session.prompt("go");
+    assert.equal(h.summaries.length, 0);
+    await h.session.prompt("/compact-model prepare");
+    assert.match(h.notices.at(-1)!, /Preparing the compaction summary with fake\/sum/);
+    await h.session.prompt("/compact-model prepare");
+    assert.match(h.notices.at(-1)!, /already being prepared/);
+    await until("ready", async () => /· ready ·/.test(await h.status()));
+    await h.session.prompt("/compact-model prepare");
+    assert.match(h.notices.at(-1)!, /is ready/);
+    const calls = h.summaries.length;
+    await h.session.compact();
+    assert.equal(h.summaries.length, calls);
+    assert.match(h.compactions()[0].summary, /ON DEMAND/);
+    assert.ok(h.reports()[0].prepared);
+  });
+
+scenario("prepare says so when it fails or custom compaction is off",
+  () => ({ sizes: [1000, 20_000, 21_000], onTool: pause, answer: (c) => { c.reply(new Error("relay down")); } }),
+  async (h) => {
+    await h.session.prompt("go");
+    await h.session.prompt("/compact-model prepare");
+    await until("the failure", () => h.notices.some((n) => /Could not prepare.*relay down/.test(n)));
+    override(h, { enabled: false });
+    await h.session.prompt("/compact-model prepare");
+    assert.match(h.notices.at(-1)!, /Custom compaction is off/);
+    await h.session.prompt("/compact-model nonsense");
+    assert.match(h.notices.at(-1)!, /Unknown option/);
+  });
+
+scenario("changed settings drop a ready summary and apply at once",
+  () => ({ sizes: [1000, 56_000, 57_000], onTool: pause, settings: { compactOnExitMinTokens: 100_000 }, answer: answerAll("OLD SETTINGS") }),
+  async (h) => {
+    await h.session.prompt("go");
+    await until("ready", async () => /· ready ·/.test(await h.status()));
+    const before = await h.status();
+    assert.match(before, /Compact on exit: from 100,000 tokens/);
+    assert.match(before, /Your overrides: none/);
+    override(h, { models: [{ model: "fake/sum2" }], compactOnExitMinTokens: null });
+    h.settingsChanged();
+    assert.equal(h.unused()[0].why, "settings changed");
+    assert.equal(h.statuses.at(-1), undefined);
+    const after = await h.status();
+    assert.match(after, /sum2/);
+    assert.match(after, /Compact on exit: off/);
+    assert.match(after, /Your overrides: active \(.*pi-compaction-model\.json\)/);
+  });
+
+scenario("settings changed while compaction waits are used for that compaction",
+  () => ({ sizes: [1000, 56_000, 57_000], onTool: pause, answer: (c) => { if (c.model === "sum2") c.reply("NEW MODEL"); } }),
+  async (h) => {
+    await h.session.prompt("go");
+    const compacting = h.session.compact();
+    await until("the hook", () => h.events.length === 1);
+    await pause();
+    override(h, { models: [{ model: "fake/sum2" }] });
+    h.settingsChanged();
+    await compacting;
+    assert.equal(h.summaries[0].signal!.aborted, true);
+    assert.match(h.compactions()[0].summary, /NEW MODEL/);
+    assert.equal(h.reports()[0].model, "fake/sum2");
   });

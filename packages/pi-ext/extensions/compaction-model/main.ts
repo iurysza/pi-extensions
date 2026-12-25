@@ -4,7 +4,8 @@
  *
  * Copied from pi-compaction-model 0.1.0 by JMHSV (MIT, see LICENSE):
  * https://github.com/JMHSV/pi-compaction-model
- * Configure with `compactionModel` in ~/.pi/agent/settings.json.
+ * Configure with `compactionModel` in ~/.pi/agent/settings.json, or `/compact-model settings`,
+ * which saves to pi-compaction-model.json.
  * Falls back to the session model when every configured model fails.
  * See ai-artifacts/specs/2026-12-25-background-compaction.md.
  */
@@ -19,7 +20,7 @@ import {
   type SessionBeforeCompactEvent,
 } from "@earendil-works/pi-coding-agent";
 import { contextLimit, keptTokens, latestCompaction, settle, shouldPrepare, staleReason, type Job, type State } from "./background.js";
-import { loadConfig, parseModelReference, type CompactionModelConfig, type LoadedConfig } from "./config.js";
+import { loadConfig, overridesPath, parseModelReference, readOverrides, SETTINGS_CHANGED_EVENT, type CompactionModelConfig, type LoadedConfig } from "./config.js";
 import { decorateSummary, firstUserText, overThreshold, stripAdditions } from "./policy.js";
 import { addDetails, createFileOps, fileLists, formatFileLists, prepareBranch, type Preparation } from "./prepare.js";
 import { runModels, untilAborted, type Attempt, type RunOutcome } from "./run-models.js";
@@ -64,6 +65,8 @@ export default function compactionModel(pi: ExtensionAPI): void {
   // The running job. It has its own controller, so stopping the agent does not stop it.
   let live: { controller: AbortController; done: Promise<void>; name: string } | undefined;
   let lastError: string | undefined;
+  // Event-bus listeners get no context, so keep the session's own.
+  let sessionCtx: ExtensionContext | undefined;
   const counts = { applied: 0, unused: 0 };
   const warned = new Set<string>();
 
@@ -167,10 +170,10 @@ export default function compactionModel(pi: ExtensionAPI): void {
     showState(ctx);
   }
 
-  function prepareInBackground(ctx: ExtensionContext, { config, compaction }: LoadedConfig, tokens: number): void {
+  function prepareInBackground(ctx: ExtensionContext, { config, compaction }: LoadedConfig, tokens: number): boolean {
     const branch = ctx.sessionManager.getBranch();
     const preparation = prepareBranch(branch, compaction, tokens);
-    if (!preparation) return;
+    if (!preparation) return false;
     const job: Job = {
       tipId: branch.at(-1).id,
       compactionId: latestCompaction(branch)?.id,
@@ -197,7 +200,42 @@ export default function compactionModel(pi: ExtensionAPI): void {
       },
       (error) => finish({ kind: "failed", error: error instanceof Error ? error.message : String(error), attempts: [] }),
     );
+    return true;
   }
+
+  /** `/compact-model prepare`: write the summary now, at any context size. */
+  function prepareNow(ctx: ExtensionContext): void {
+    const loaded = load(ctx);
+    if (!loaded || loaded.config.reasons.length === 0) {
+      ctx.ui.notify("Custom compaction is off, so there is no summary to prepare. Turn it on with /compact-model settings.", "warning");
+      return;
+    }
+    if (state.kind === "preparing" || state.kind === "ready") {
+      const stale = staleReason(state.job, ctx.sessionManager.getBranch());
+      if (stale) drop(ctx, stale);
+      else {
+        ctx.ui.notify(state.kind === "ready" ? "The compaction summary is ready. The next compaction uses it." : "The compaction summary is already being prepared.", "info");
+        return;
+      }
+    }
+    if (!prepareInBackground(ctx, loaded, ctx.getContextUsage()?.tokens ?? 0)) {
+      ctx.ui.notify("Nothing to prepare yet: the recent turns that compaction keeps are the whole session.", "info");
+      return;
+    }
+    ctx.ui.notify(`Preparing the compaction summary with ${loaded.config.models[0].model}. You can keep working.`, "info");
+    const job = live;
+    void job.done.then(() => {
+      if (live === job && state.kind === "cooldown") ctx.ui.notify(`Could not prepare the compaction summary: ${state.error}`, "warning");
+    });
+  }
+
+  pi.events.on(SETTINGS_CHANGED_EVENT, () => {
+    if (!sessionCtx) return;
+    // Problems with the old settings may be fixed, and new ones deserve their own warning.
+    warned.clear();
+    drop(sessionCtx, "settings changed");
+    showState(sessionCtx);
+  });
 
   /** Turn a written summary into Pi's result, and keep the report for session_compact. */
   function apply(
@@ -239,10 +277,14 @@ export default function compactionModel(pi: ExtensionAPI): void {
 
   pi.on("session_before_compact", async (event, ctx) => {
     pending = undefined;
-    const loaded = load(ctx);
     const reason = thresholdRun ? "threshold" : event.reason;
-    if (!loaded || !loaded.config.reasons.includes(reason)) return;
-    const { config, compaction } = loaded;
+    const loadForReason = () => {
+      const loaded = load(ctx);
+      return loaded?.config.reasons.includes(reason) ? loaded : null;
+    };
+    const loaded = loadForReason();
+    if (!loaded) return;
+    let { config, compaction } = loaded;
     const running = { reason, tokensBefore: event.preparation.tokensBefore ?? 0 };
     const fallback = (error: string, attempts: Attempt[]) => {
       const why = `${attempts.length > 1 ? "every model failed" : config.models[0].model + " failed"}: ${error}`;
@@ -272,8 +314,14 @@ export default function compactionModel(pi: ExtensionAPI): void {
       } finally {
         hide();
       }
-      const failed = now();
-      if (failed.kind === "cooldown") return fallback(failed.error, failed.attempts);
+      const settled = now();
+      if (settled.kind === "cooldown") return fallback(settled.error, settled.attempts);
+      if (settled.kind === "idle") {
+        // Dropped while we waited, most likely by a settings change: use the new settings.
+        const reloaded = loadForReason();
+        if (!reloaded) return;
+        ({ config, compaction } = reloaded);
+      }
     }
     const ready = now();
     if (ready.kind === "ready") {
@@ -362,6 +410,7 @@ export default function compactionModel(pi: ExtensionAPI): void {
 
   pi.on("session_shutdown", async (event, ctx) => {
     drop(ctx, `session ended (${event.reason})`);
+    sessionCtx = undefined;
     // On quit, compact large sessions in a detached process, so a resume days later starts small.
     // Interactive quits only: subagents, scripts and RPC clients run in other modes.
     if (EXIT_CHILD || event.reason !== "quit" || ctx.mode !== "tui") return;
@@ -374,6 +423,7 @@ export default function compactionModel(pi: ExtensionAPI): void {
   });
 
   pi.on("session_start", async (_event, ctx) => {
+    sessionCtx = ctx;
     const sessionFile = ctx.sessionManager.getSessionFile();
     // A runner that died leaves its lock behind; only a live one is worth a warning.
     if (ctx.hasUI && sessionFile && clearDeadLock(`${sessionFile}.compacting`) === "held") {
@@ -389,12 +439,27 @@ export default function compactionModel(pi: ExtensionAPI): void {
   });
 
   pi.registerCommand("compact-model", {
-    description: "Show which models run compaction and the state of the background summary",
-    handler: async (_args, ctx) => {
+    description: "Compaction model: status (default), prepare or settings",
+    getArgumentCompletions: (prefix) => {
+      const items = SUBCOMMANDS.filter(({ value }) => value.startsWith(prefix.trim()));
+      return items.length ? items : null;
+    },
+    handler: async (args, ctx) => {
+      const command = args.trim() || "status";
+      if (command === "prepare") return prepareNow(ctx);
+      if (command === "settings") {
+        const { openMinificationSettings } = await import("../shared/minification-settings.js");
+        return openMinificationSettings(pi, ctx, "compaction");
+      }
+      if (command !== "status") {
+        ctx.ui.notify(`Unknown option "${command}". Use /compact-model status, prepare or settings.`, "warning");
+        return;
+      }
       const problems: string[] = [];
+      const overrides = Object.keys(readOverrides()).length > 0 ? `active (${overridesPath()})` : "none";
       const loaded = loadConfig(ctx, (message) => problems.push(message));
       if (!loaded) {
-        ctx.ui.notify(["Compaction uses the session model (no usable compactionModel setting).", ...problems].join("\n"), problems.length ? "warning" : "info");
+        ctx.ui.notify(["Compaction uses the session model (custom model is off or not set).", `Your overrides: ${overrides}`, ...problems].join("\n"), problems.length ? "warning" : "info");
         return;
       }
       const { config } = loaded;
@@ -414,7 +479,9 @@ export default function compactionModel(pi: ExtensionAPI): void {
         ...checks.map((check, i) => `${i === 0 ? "Compaction model" : "Then"}: ${check.text}`),
         `Background summary: ${background}`,
         `Compact at: ${config.hardThresholdPercent === undefined ? "Pi's threshold" : `${config.hardThresholdPercent}%`} · reasons: ${config.reasons.join(", ")}`,
+        `Compact on exit: ${config.compactOnExitMinTokens === undefined ? "off" : `from ${config.compactOnExitMinTokens.toLocaleString("en-US")} tokens`}`,
         `Prompt: ${prompt ? (config.promptFile ?? "custom") : "Pi's"}`,
+        `Your overrides: ${overrides}`,
         ...(lastError ? [`Last error: ${lastError}`] : []),
         ...problems,
       ];
@@ -422,6 +489,12 @@ export default function compactionModel(pi: ExtensionAPI): void {
     },
   });
 }
+
+const SUBCOMMANDS = [
+  { value: "status", label: "status", description: "Models, thresholds and background summary" },
+  { value: "prepare", label: "prepare", description: "Write the background summary now" },
+  { value: "settings", label: "settings", description: "Open the settings" },
+];
 
 const sessionModelName = (ctx: ExtensionContext) => (ctx.model ? ctx.model.name || ctx.model.id : undefined);
 
@@ -446,6 +519,7 @@ export {
   THINKING_LEVELS,
   parseModelReference,
   resolveConfig,
+  resolveLayeredConfig,
   type CompactionModelConfig,
   type CompactionReason,
   type ModelEntry,

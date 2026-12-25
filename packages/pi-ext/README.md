@@ -170,7 +170,8 @@ Projects can add `REVIEW_GUIDELINES.md`.
 
 - `/snap` reviews old sessions before archiving or deleting them.
 - `/archive` browses archived sessions for restore or permanent removal.
-- `/handoff [--tab] <goal>` starts a fresh session with compacted context.
+- `/handoff [--tab|--split] <goal>` starts a fresh session with compacted context. `/handoff settings` sets the default placement, model and contents.
+- `/compact-model` shows the compaction models and background summary. `/compact-model prepare` writes the summary now, and `/compact-model settings` opens the settings.
 - `/split-fork [--tab]` forks into Herdr, tmux, or cmux.
 - `/search` searches the local session index.
 

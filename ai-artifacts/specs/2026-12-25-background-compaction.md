@@ -18,6 +18,7 @@ Code: `packages/pi-ext/extensions/compaction-model/`. The extension writes Pi's 
 - The summary plus the kept turns would reach the hard threshold.
 - `/compact` has instructions.
 - The session ends or reloads.
+- The settings change in the UI.
 
 Escape stops the agent or the wait, not the job. Each drop writes a `compaction-model-unused` session entry with the reason.
 
@@ -33,6 +34,12 @@ Escape stops the agent or the wait, not the job. Each drop writes a `compaction-
   "compactOnExitMinTokens": 100000
 }
 ```
+
+`/compact-model settings` saves changes to `pi-compaction-model.json` in Pi's agent folder, with the same fields. Order: `settings.json`, then that file, then a trusted project's `.pi/settings.json`. The last one wins. A `null` turns off an optional value from an earlier layer. `PI_COMPACTION_MODEL_CONFIG` changes the path.
+
+After each change the UI emits `compaction-model:settings-changed`, which drops the background summary.
+
+`/compact-model prepare` starts the summary at any context size.
 
 The older `model`, `thinkingLevel` and `thresholdPercent` still work.
 

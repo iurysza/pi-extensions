@@ -1,5 +1,6 @@
 /**
- * Session-related leader-key actions: session tree, session picker.
+ * Session-related leader-key actions: session tree, session picker, and the
+ * Compaction submenu, which holds every way to shrink a session and its settings.
  */
 
 import type {
@@ -10,6 +11,8 @@ import { TreeSelectorComponent, SessionSelectorComponent, SessionManager } from 
 import type { TopLevelEntry } from "./types.js";
 import { tryNavigateTree, trySwitchSession } from "./context-helpers.js";
 import { withHerdrNavigationPassthrough } from "./herdr-navigation.js";
+import { loadHandoffConfig } from "../handoff/config.js";
+import type { SettingsTab } from "../shared/minification-settings.js";
 
 async function openSessionTree(pi: ExtensionAPI, ctx: ExtensionContext) {
 	const tree = ctx.sessionManager.getTree();
@@ -106,6 +109,89 @@ async function openSessionPicker(pi: ExtensionAPI, ctx: ExtensionContext) {
 	}
 }
 
+/** Put a command in the editor and press Enter, for built-ins that only the editor runs. */
+function submit(ctx: ExtensionContext, command: string): void {
+	ctx.ui.setEditorText(command);
+	setTimeout(() => process.stdin.emit("data", "\r"), 0);
+}
+
+function hasCommand(pi: ExtensionAPI, name: string): boolean {
+	return pi.getCommands().some((command) => command.name === name);
+}
+
+/** Run an extension command without touching the draft in the editor. */
+function dispatch(pi: ExtensionAPI, ctx: ExtensionContext, name: string, args = ""): void {
+	if (!hasCommand(pi, name)) {
+		ctx.ui.notify(`Leader Key: /${name} is not available`, "warning");
+		return;
+	}
+	pi.sendUserMessage(`/${name}${args && ` ${args}`}`, { expandPromptTemplates: true });
+}
+
+async function openSettings(pi: ExtensionAPI, ctx: ExtensionContext, name: string, tab: SettingsTab): Promise<void> {
+	if (hasCommand(pi, name)) return dispatch(pi, ctx, name, "settings");
+	const { openMinificationSettings } = await import("../shared/minification-settings.js");
+	await openMinificationSettings(pi, ctx, tab);
+}
+
+function buildCompactionEntries(pi: ExtensionAPI): TopLevelEntry {
+	const placement = loadHandoffConfig().defaultPlacement;
+	const other = placement === "split" ? "tab" : "split";
+	return {
+		type: "group",
+		group: {
+			key: "c",
+			label: "Compaction",
+			items: [
+				{
+					key: "c",
+					label: "Compact now",
+					description: "LLM summary; ⇧ with focus",
+					action: (ctx) => submit(ctx, "/compact"),
+					shiftAction: (ctx) => ctx.ui.setEditorText("/compact "),
+				},
+				{
+					key: "h",
+					label: "Handoff",
+					description: `${placement}; ⇧ ${other}`,
+					action: (ctx) => ctx.ui.setEditorText("/handoff "),
+					shiftAction: (ctx) => ctx.ui.setEditorText(`/handoff --${other} `),
+				},
+				...(hasCommand(pi, "pi-vcc") ? [{
+					key: "v",
+					label: "Compact with VCC",
+					description: "algorithmic summary",
+					action: (ctx: ExtensionContext) => submit(ctx, "/pi-vcc"),
+				}] : []),
+				{
+					key: "p",
+					label: "Prepare summary",
+					description: "warm background summary now",
+					action: (ctx) => dispatch(pi, ctx, "compact-model", "prepare"),
+				},
+				{
+					key: "s",
+					label: "Status",
+					description: "models, thresholds & background state",
+					action: (ctx) => dispatch(pi, ctx, "compact-model"),
+				},
+				{
+					key: "o",
+					label: "Compaction settings",
+					description: "model, thresholds, exit & prompt",
+					action: (ctx) => openSettings(pi, ctx, "compact-model", "compaction"),
+				},
+				{
+					key: "d",
+					label: "Handoff settings",
+					description: "placement, model & context",
+					action: (ctx) => openSettings(pi, ctx, "handoff", "handoff"),
+				},
+			],
+		},
+	};
+}
+
 export function buildSessionEntries(pi: ExtensionAPI): TopLevelEntry {
 	return {
 		type: "group",
@@ -147,35 +233,7 @@ export function buildSessionEntries(pi: ExtensionAPI): TopLevelEntry {
 						setTimeout(() => process.stdin.emit("data", "\r"), 0);
 					},
 				},
-				{
-					key: "h",
-					label: "Handoff",
-					description: "split; ⇧ tab",
-					action: (ctx) => {
-						ctx.ui.setEditorText("/handoff ");
-					},
-					shiftAction: (ctx) => {
-						ctx.ui.setEditorText("/handoff --tab ");
-					},
-				},
-				{
-					key: "c",
-					label: "Compact",
-					description: "LLM summary",
-					action: (ctx) => {
-						ctx.ui.setEditorText("/compact");
-						setTimeout(() => process.stdin.emit("data", "\r"), 0);
-					},
-				},
-				{
-					key: "v",
-					label: "Compact with VCC",
-					description: "algorithmic summary",
-					action: (ctx) => {
-						ctx.ui.setEditorText("/pi-vcc");
-						setTimeout(() => process.stdin.emit("data", "\r"), 0);
-					},
-				},
+				buildCompactionEntries(pi),
 			],
 		},
 	};

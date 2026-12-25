@@ -44,6 +44,7 @@ function fakePi() {
   const commands = new Map<string, any>();
   const pi = {
     on: (name: string, fn: any) => handlers.set(name, fn),
+    events: { on: () => () => {}, emit: () => {} },
     registerEntryRenderer: () => {},
     registerCommand: (name: string, options: any) => commands.set(name, options),
     appendEntry: (type: string, data: any) => entries.push({ type, data }),

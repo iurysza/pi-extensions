@@ -13,7 +13,8 @@
  * Usage:
  *   /handoff now implement this for teams as well
  *   /handoff check other places that need this fix
- *   /handoff --tab continue in a new tab/window
+ *   /handoff --tab continue in a new tab/window (--split for a split)
+ *   /handoff settings
  */
 
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
@@ -34,6 +35,9 @@ import { buildSections } from "@sting8k/pi-vcc/src/core/build-sections";
 import { renderVccSections } from "../shared/vcc-sections.js";
 import { TaskStore } from "@tintinweb/pi-tasks/src/task-store.js";
 import { redact } from "./redact.js";
+import { loadHandoffConfig, parseHandoffArgs, type FixedModel, type HandoffConfig, type Placement } from "./config.js";
+import { THINKING_LEVELS, type ThinkingLevel } from "../compaction-model/config.js";
+import { loadModelCatalog, matchCatalogToRegistry } from "../leader-key/model-catalog.mjs";
 
 function getPiInvocationParts(): string[] {
 	const currentScript = process.argv[1];
@@ -55,16 +59,31 @@ interface HandoffModel {
 	thinking?: string;
 }
 
-const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
-type ThinkingLevel = (typeof THINKING_LEVELS)[number];
+type SelectedModel = FixedModel;
 
-interface SelectedModel {
-	provider: string;
-	model: string;
-	thinking: ThinkingLevel;
+/** Rows shown at once in the model picker. */
+const MAX_VISIBLE_MODELS = 15;
+
+/** favourite-models.json when it exists, else the profile's model catalog followed by every other available model. */
+function loadFavouriteModels(ctx: ExtensionContext): HandoffModel[] {
+	const favourites = readFavouriteModels();
+	if (favourites.length > 0) return favourites;
+
+	const available = ctx.modelRegistry.getAvailable();
+	const models = new Map<string, Omit<HandoffModel, "key">>();
+	for (const { matched, thinking } of matchCatalogToRegistry(loadModelCatalog(), available)) {
+		if (!matched) continue;
+		const id = `${matched.provider}/${matched.id}`;
+		if (!models.has(id)) models.set(id, { label: matched.name || matched.id, provider: matched.provider, model: matched.id, thinking });
+	}
+	for (const model of available) {
+		const id = `${model.provider}/${model.id}`;
+		if (!models.has(id)) models.set(id, { label: model.name || model.id, provider: model.provider, model: model.id });
+	}
+	return [...models.values()].map((model, index) => ({ key: index < 9 ? String(index + 1) : " ", ...model }));
 }
 
-function loadFavouriteModels(): HandoffModel[] {
+function readFavouriteModels(): HandoffModel[] {
 	const configPath = join(dirname(new URL(import.meta.url).pathname), "../leader-key/favourite-models.json");
 	try {
 		const raw = readFileSync(configPath, "utf-8");
@@ -87,9 +106,9 @@ function loadFavouriteModels(): HandoffModel[] {
 }
 
 async function pickModel(ctx: ExtensionContext): Promise<SelectedModel | null | undefined> {
-	const favourites = loadFavouriteModels();
+	const favourites = loadFavouriteModels(ctx);
 	if (favourites.length === 0) {
-		ctx.ui.notify("No favourite models configured; using current/default model.", "info");
+		ctx.ui.notify("No models available to pick; using the default model.", "info");
 		return undefined;
 	}
 
@@ -122,7 +141,10 @@ async function pickModel(ctx: ExtensionContext): Promise<SelectedModel | null | 
 					lines.push(f.row(th.fg("accent", th.bold("Handoff Model"))));
 					lines.push(f.separator());
 
-					for (let i = 0; i < entries.length; i++) {
+					const start = Math.max(0, Math.min(highlightedIndex - Math.floor(MAX_VISIBLE_MODELS / 2), entries.length - MAX_VISIBLE_MODELS));
+					const end = Math.min(entries.length, start + MAX_VISIBLE_MODELS);
+					if (start > 0) lines.push(f.row(th.fg("dim", `  ↑ ${start} more`)));
+					for (let i = start; i < end; i++) {
 						const entry = entries[i];
 						const isHighlighted = i === highlightedIndex;
 
@@ -141,6 +163,7 @@ async function pickModel(ctx: ExtensionContext): Promise<SelectedModel | null | 
 						const line = `${isHighlighted ? ">" : " "} ${keyTag} ${label} ${providerTag}  ${thinkingTag}`;
 						lines.push(f.rowTruncated(line));
 					}
+					if (end < entries.length) lines.push(f.row(th.fg("dim", `  ↓ ${entries.length - end} more`)));
 
 					lines.push(f.separator());
 					lines.push(f.row(th.fg("dim", "enter select | h/l thinking | j/k navigate | esc cancel")));
@@ -180,7 +203,7 @@ async function pickModel(ctx: ExtensionContext): Promise<SelectedModel | null | 
 					}
 
 					// Quick-select by key
-					const matchIndex = entries.findIndex((e) => e.fav.key === data);
+					const matchIndex = data === " " ? -1 : entries.findIndex((e) => e.fav.key === data);
 					if (matchIndex >= 0) {
 						const entry = entries[matchIndex];
 						const thinking = THINKING_LEVELS[entry.thinkingIndex];
@@ -203,7 +226,8 @@ async function pickModel(ctx: ExtensionContext): Promise<SelectedModel | null | 
 
 function buildPiArgv(prompt: string, model?: SelectedModel): string[] {
 	const parts = [...getPiInvocationParts()];
-	if (model) parts.push("--model", `${model.provider}/${model.model}`, "--thinking", model.thinking);
+	if (model) parts.push("--model", `${model.provider}/${model.model}`);
+	if (model?.thinking) parts.push("--thinking", model.thinking);
 	if (prompt.length > 0) parts.push("--", prompt);
 	return parts;
 }
@@ -215,15 +239,20 @@ function normalizeGoal(goal: string | undefined): string {
 	return trimmed && trimmed.length > 0 ? trimmed : DEFAULT_HANDOFF_GOAL;
 }
 
-function parseArgs(raw: string): { useTab: boolean; goal: string } {
-	const trimmed = raw.trim();
-	if (trimmed.startsWith("--tab ")) {
-		return { useTab: true, goal: trimmed.slice(6).trim() };
+/**
+ * The model for the new session. Null means the user cancelled; undefined
+ * leaves the choice to the new session. Without `mayAsk` no picker opens.
+ */
+async function selectModel(pi: ExtensionAPI, ctx: ExtensionContext, config: HandoffConfig, mayAsk: boolean): Promise<SelectedModel | null | undefined> {
+	if (config.modelSelection === "current") {
+		// Not `ctx.model && ...`: a null here would read as cancelled.
+		return ctx.model ? { provider: ctx.model.provider, model: ctx.model.id, thinking: pi.getThinkingLevel() } : undefined;
 	}
-	if (trimmed === "--tab") {
-		return { useTab: true, goal: "" };
+	if (config.modelSelection === "fixed") {
+		if (config.fixedModel) return config.fixedModel;
+		ctx.ui.notify("Handoff is set to a fixed model, but none is chosen. Pick one in /handoff settings.", "warning");
 	}
-	return { useTab: false, goal: trimmed };
+	return mayAsk ? pickModel(ctx) : undefined;
 }
 
 /**
@@ -606,9 +635,10 @@ function saveHandoffArtifact(prompt: string, sessionId: string): string | null {
  */
 async function performHandoff(
 	ctx: ExtensionContext,
-	goal?: string,
-	model?: SelectedModel,
-	useTab = false,
+	goal: string | undefined,
+	model: SelectedModel | undefined,
+	placement: Placement,
+	config: HandoffConfig,
 ): Promise<string | undefined> {
 	if (!ctx.hasUI) return "Handoff requires interactive mode.";
 
@@ -621,17 +651,17 @@ async function performHandoff(
 	const hctx: HandoffContext = {
 		goal,
 		summary,
-		tasks: readTasks(sessionId),
+		tasks: config.includeTasks ? readTasks(sessionId) : null,
 		sessionFile,
 
-		gitState: buildGitState(),
-		workingFiles: extractWorkingFiles(ctx),
+		gitState: config.includeGitState ? buildGitState() : null,
+		workingFiles: config.includeWorkingFiles ? extractWorkingFiles(ctx, config.maxWorkingFiles) : [],
 		artifactPath: null, // set after saving
 	};
 
 	// Save artifact
 	const prompt = buildHandoffPrompt(hctx);
-	const artifactPath = saveHandoffArtifact(prompt, sessionId);
+	const artifactPath = config.saveArtifact ? saveHandoffArtifact(prompt, sessionId) : null;
 	if (artifactPath) {
 		hctx.artifactPath = artifactPath;
 	}
@@ -641,7 +671,7 @@ async function performHandoff(
 	// Build everything before creating a terminal, so empty/failed prompts cannot orphan one.
 	const launched = launchMultiplexer({
 		cwd: ctx.cwd, argv: buildPiArgv(finalPrompt, model),
-		placement: useTab ? "tab" : "split", direction: "right", name: "handoff",
+		placement, direction: "right", name: "handoff",
 	});
 	if (launched.ok === false) return `${launched.error.code}: ${launched.error.message}`;
 
@@ -651,16 +681,21 @@ async function performHandoff(
 export default function (pi: ExtensionAPI) {
 	// /handoff command
 	pi.registerCommand("handoff", {
-		description: "Transfer context to a new pi session in a split or tab (tmux/cmux). Usage: /handoff [--tab] [optional goal]",
+		description: "Transfer context to a new pi session in a split or tab (tmux/cmux). Usage: /handoff [--tab|--split] [optional goal], or /handoff settings",
 		handler: async (args, ctx) => {
-			const { useTab, goal } = parseArgs(args);
-			const model = await pickModel(ctx);
+			if (args.trim() === "settings") {
+				const { openMinificationSettings } = await import("../shared/minification-settings.js");
+				return openMinificationSettings(pi, ctx, "handoff");
+			}
+			const config = loadHandoffConfig();
+			const { placement, goal } = parseHandoffArgs(args, config.defaultPlacement);
+			const model = await selectModel(pi, ctx, config, true);
 			if (model === null) return; // cancelled
-			const error = await performHandoff(ctx, goal, model, useTab);
+			const error = await performHandoff(ctx, goal, model, placement, config);
 			if (error) {
 				ctx.ui.notify(error, "error");
 			} else {
-				ctx.ui.notify(`Handoff sent to new ${getMultiplexerName()} ${useTab ? "tab" : "split"}.`, "info");
+				ctx.ui.notify(`Handoff sent to new ${getMultiplexerName()} ${placement}.`, "info");
 			}
 		},
 	});
@@ -673,13 +708,15 @@ export default function (pi: ExtensionAPI) {
 			"Transfer context to a new pi session in a separate split or tab. ONLY use when the user explicitly asks for a handoff. Goal is optional; if omitted, the new session continues from the previous one.",
 		parameters: Type.Object({
 			goal: Type.Optional(Type.String({ description: "Optional goal/task for the new session" })),
-			tab: Type.Optional(Type.Boolean({ description: "Open in a new tab/window instead of a split" })),
+			tab: Type.Optional(Type.Boolean({ description: "true opens a new tab/window, false a split. Omit to use the user's default." })),
 		}),
 
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const effectiveGoal = normalizeGoal(params.goal);
-			const useTab = params.tab === true;
-			const error = await performHandoff(ctx, params.goal, undefined, useTab);
+			const config = loadHandoffConfig();
+			const placement: Placement = params.tab === undefined ? config.defaultPlacement : params.tab ? "tab" : "split";
+			const model = await selectModel(pi, ctx, config, false);
+			const error = await performHandoff(ctx, params.goal, model ?? undefined, placement, config);
 			if (error) {
 				return {
 					content: [{ type: "text" as const, text: `Handoff failed: ${error}` }],
@@ -687,8 +724,8 @@ export default function (pi: ExtensionAPI) {
 				};
 			}
 			return {
-				content: [{ type: "text" as const, text: `Handoff started in a new ${getMultiplexerName()} ${useTab ? "tab" : "split"} with goal: ${effectiveGoal}` }],
-				details: { goal: effectiveGoal, tab: useTab },
+				content: [{ type: "text" as const, text: `Handoff started in a new ${getMultiplexerName()} ${placement} with goal: ${effectiveGoal}` }],
+				details: { goal: effectiveGoal, tab: placement === "tab" },
 			};
 		},
 	});

@@ -4,6 +4,26 @@ In the main Pi editor, Ctrl+Shift+S copies the current draft to the system clipb
 
 `Ctrl+X` opens the home menu. `e` keeps the searchable Extensions command picker. `o` opens More when an extension contributes a menu or home entries are placed there. Team and Voice remain at the root with `g` and `v`.
 
+## Shrink a session
+
+`Ctrl+X`, then `s` opens Session: `n` new, `s` resume, `t` tree, `f` fork and `c` Compaction. Compaction holds every way to shrink a session:
+
+| Key | Action | With Shift |
+| --- | --- | --- |
+| `c` | Run `/compact` now | Put `/compact ` in the editor, so you can type what to focus on |
+| `h` | Put `/handoff ` in the editor | Use the other placement: `--tab`, or `--split` when tab is the default |
+| `v` | Run `/pi-vcc`. Shown only when that command is installed | |
+| `p` | Write the background summary now | |
+| `s` | Show models, thresholds and background state | |
+| `o` | Open the compaction settings | |
+| `d` | Open the handoff settings | |
+
+`p`, `s`, `o` and `d` leave the draft in the editor alone.
+
+The settings are one overlay with a Compaction and a Handoff tab. `/compact-model settings` and `/handoff settings` open it too. Up, Down, `j`, `k`, Ctrl+J and Ctrl+K move between rows. Left, Right and Tab switch tabs. Enter or Space changes a value, and Escape, Ctrl+C or Ctrl+H closes. Each change is saved at once.
+
+Changes go to `pi-compaction-model.json` and `pi-handoff.json` in Pi's agent folder, so `agents2 apply` does not overwrite them. For compaction, the order is `settings.json`, then your changes, then a trusted project's `.pi/settings.json`; the last one wins.
+
 ## Select a skill
 
 `/` is for commands and `$` is for skills. Typing `$` at the start of a message lists skills; picking one inserts `$name `. On send, `$name request` becomes `/skill:name request`. Text that does not name a skill, such as `$HOME`, is sent as typed. Skills and Writing style in this menu insert the same `$name` tag before the current draft, and selecting another skill replaces only that tag. For example, selecting `pr-review` while editing `Review this diff` yields `$pr-review Review this diff`.
