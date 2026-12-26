@@ -13,10 +13,10 @@ const SURFACES = { inbox: ['t3-inbox', 't3-chrome'], project: ['t3-project'], pa
 const OPENS = new Set(['project', 'chats']);
 // `do` passes only what changes nothing. Everything else moves focus, types, ends something or can't be undone.
 const READS = new Set(['status', 'ls', 'commands']);
-const MAX_TEXT = 6000, MAX_LABEL = 120, KEEP_REFS = 500, KEEP_MS = 3600_000, GRACE_MS = 25, FRONT_MS = 400;
+const MAX_TEXT = 6000, MAX_LABEL = 120, KEEP_REFS = 500, KEEP_MS = 3600_000, GRACE_MS = 25, FRONT_MS = 400, AFTER_MS = 600;
 const USAGE = `herdr-ctl here | snap [inbox|project|panel|chats|pilot] | actions [surface] | act <@ref> [on|off] | fill <@ref> <text>
           open <page> | do <status|ls|commands> | batch (one command per line on stdin)
-flags: --json  --mount <id>  --request <id>  --timeout-ms <n>  --all`;
+flags: --json  --mount <id>  --request <id>  --timeout-ms <n>  --all (only when a list ends in "… more")`;
 
 class Refused extends Error {
   constructor(code, message, remedy) { super(message); this.code = code; this.remedy = remedy; }
@@ -236,6 +236,12 @@ async function act(ctx, ref, change) {
   return { ref: next, label: clean(r.label), value: typeof r.value === 'string' ? clean(r.value) : r.value };
 }
 
+/** What was done, with its surface as it reads afterwards, so nobody has to ask again. The act is already confirmed: a read that fails or is still loading says so and changes nothing else. */
+async function after(ctx, done) {
+  const surface = readJson(refsPath(ctx.dir, ctx.env))?.refs?.[done.ref]?.surface;
+  try { return { ...done, now: await snap({ ...ctx, timeout: Math.min(ctx.timeout ?? AFTER_MS, AFTER_MS) }, surface) }; } catch { return { ...done, now: null }; }
+}
+
 async function open(ctx, page) {
   const s = await snap(ctx, 'panel', { page: false });
   const state = readJson(refsPath(ctx.dir, ctx.env)).refs;
@@ -248,6 +254,8 @@ const words = (line) => (line.match(/"(?:[^"\\]|\\.)*"|\S+/g) ?? []).map((w) => 
 
 async function run(ctx, [verb, ...args]) {
   const want = (min, max = min) => { if (args.length < min || args.length > max) refuse('invalid_request', `wrong arguments for ${clean(verb)}`, USAGE); };
+  // A batch says what it wants read; one command alone shows what it left.
+  const show = (done) => ctx.batch ? done : after(ctx, done);
   switch (verb) {
     case 'here': want(0); return here(ctx);
     case 'snap': want(0, 1); return snap(ctx, args[0] ?? 'inbox');
@@ -255,10 +263,10 @@ async function run(ctx, [verb, ...args]) {
     case 'act': {
       want(1, 2);
       if (args[1] !== undefined && !['on', 'off', 'true', 'false'].includes(args[1])) refuse('invalid_request', 'a value is on or off', USAGE);
-      return act(ctx, args[0], args[1] === undefined ? {} : { value: args[1] === 'on' || args[1] === 'true' });
+      return show(await act(ctx, args[0], args[1] === undefined ? {} : { value: args[1] === 'on' || args[1] === 'true' }));
     }
-    case 'fill': want(2); return act(ctx, args[0], { text: args[1] });
-    case 'open': want(1); return open(ctx, args[0]);
+    case 'fill': want(2); return show(await act(ctx, args[0], { text: args[1] }));
+    case 'open': want(1); return show(await open(ctx, args[0]));
     case 'do': {
       want(1);
       if (!READS.has(args[0])) refuse('unsupported', `${clean(args[0])} is off: it could move focus, type, or end something`, `herdr-ctl do ${[...READS].join('|')}`);
@@ -274,7 +282,7 @@ const failure = (e) => ({ ok: false, error: { code: e instanceof Refused ? e.cod
 const mark = (v) => v === true ? '[x]' : v === false ? '[ ]' : null;
 /** One element a line: `@e3 checkbox [ ] Leads only (2)`. A line with no ref can only be read. */
 export function terse(v, all = false) {
-  if (v?.ref) return `${v.ref} ${mark(v.value) ?? `= ${v.value}`} ${v.label}`;
+  if (v?.ref) return [`${v.ref} ${mark(v.value) ?? `= ${v.value}`} ${v.label}`, ...(v.now ? [`now: ${terse(v.now, all)}`] : v.now === null ? ['done, but the panel could not be read afterwards'] : [])].join('\n');
   if (!Array.isArray(v?.elements)) return clean(typeof v === 'object' ? JSON.stringify(v) : v, MAX_TEXT);
   const head = [v.surface, v.info, v.callerSpace && `NOT YOUR SPACE: shows ${v.space}, you are in ${v.callerSpace}`, v.overlays?.length && `overlay open: ${clean(v.overlays.join(', '))}`,
     v.pending && 'still loading', v.partial && `partial: ${v.partial.join('; ')}`].filter(Boolean).join(' | ');
@@ -285,7 +293,9 @@ export function terse(v, all = false) {
     if ((room -= line.length + 1) < 0) break;
     lines.push(line); shown++;
   }
+  // "3 of 8 listed" is the panel's own count, not a cut: say so, or it reads like one.
   if (shown < v.elements.length) lines.push(`… ${v.elements.length - shown} more: --all`);
+  else if (!v.pending && !v.partial) lines[0] += ' | complete';
   return lines.join('\n');
 }
 const frame = (body) => `<ui-data>\n${body}\n</ui-data>`;
@@ -324,7 +334,7 @@ export async function main(argv, env = process.env) {
       const results = [];
       // Stops at the first refusal: what follows was meant for the state it would have left.
       for (const line of readFileSync(0, 'utf8').split('\n').filter((l) => l.trim())) {
-        try { const p = parse(words(line)); results.push({ ok: true, value: await run({ ...p, env, dir }, p.args) }); } catch (e) { results.push(failure(e)); break; }
+        try { const p = parse(words(line)); results.push({ ok: true, value: await run({ ...p, env, dir, batch: true }, p.args) }); } catch (e) { results.push(failure(e)); break; }
       }
       const bad = results.find((x) => !x.ok);
       r = bad ? { ok: false, error: bad.error, value: { results } } : { ok: true, value: { results } };

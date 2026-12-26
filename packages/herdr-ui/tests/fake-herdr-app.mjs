@@ -23,7 +23,7 @@ else {
     if (Date.now() >= q.exp) no('outcome_unknown');
     else if (q.born !== s.born || q.rev !== el.rev) no('stale_ref');
     else {
-      s.on = q.value ?? !s.on; writeFileSync(file, JSON.stringify(s)); appendFileSync(`${process.env.FAKE}/acts`, '.');
+      s.on = q.value ?? !s.on; if (s.silentAfterAct) s.silent = true; writeFileSync(file, JSON.stringify(s)); appendFileSync(`${process.env.FAKE}/acts`, '.');
       create(`${q.dir}/reply.json`, JSON.stringify({ ok: true, label: s.label, value: s.on, rev: `${s.label}${s.on}` }));
     }
   }

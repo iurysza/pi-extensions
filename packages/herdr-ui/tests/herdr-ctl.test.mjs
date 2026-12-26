@@ -138,3 +138,27 @@ test("snap panel adds what the page in front says, whichever mod it is, and a si
   const quiet = (await s.ctl('snap', 'panel')).value;
   assert.deepEqual([quiet.elements.length, quiet.partial], [1, undefined]);
 });
+
+test('a confirmed act shows the surface as it is now, with refs that work, and is still done once', async (t) => {
+  const s = stage(t, { rows: ['one'] }), { ref } = await leads(s), done = await s.ctl('act', ref, 'on');
+  assert.deepEqual([done.value.now.surface, done.value.now.elements[0].value, done.value.now.elements[0].ref], ['inbox', true, done.value.ref]);
+  assert.equal(done.value.now.elements[1].label, 'one');
+  const off = await s.text(['act', done.value.ref, 'off']);
+  assert.match(off.out, /^<ui-data>\n@e\d+ \[ \] Leads only\nnow: inbox \| complete\n@e\d+ checkbox \[ \] Leads only\n/);
+  assert.equal(off.out.match(/<\/ui-data>/g).length, 1);
+  assert.equal(s.acts(), 2);
+});
+
+test('an act that was done stays done when the surface cannot be read afterwards', async (t) => {
+  const s = stage(t, { silentAfterAct: true }), { ref } = await leads(s), done = await s.ctl('act', ref, 'on');
+  assert.deepEqual([done.ok, done.value.value, done.value.now], [true, true, null]);
+  assert.equal(s.acts(), 1);
+});
+
+test('a list that was not cut says so, and a cut one only says how to get the rest', () => {
+  const el = (i) => ({ ref: `@e${i}`, role: 'row', label: 'y'.repeat(50), value: null });
+  assert.match(terse({ surface: 'inbox', info: '3 of 8 listed', elements: [el(1)] }), /^inbox \| 3 of 8 listed \| complete\n/);
+  for (const x of [{ pending: true }, { partial: ['t3-chrome did not answer'] }]) assert.doesNotMatch(terse({ surface: 'inbox', ...x, elements: [el(1)] }), /complete/);
+  assert.match(terse({ ref: '@e2', label: 'a', value: true, now: null }), /could not be read afterwards$/);
+  assert.doesNotMatch(terse({ surface: 'inbox', elements: Array.from({ length: 900 }, (_, i) => el(i)) }), /complete/);
+});
