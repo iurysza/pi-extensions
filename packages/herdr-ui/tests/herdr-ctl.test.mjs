@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -100,4 +100,41 @@ test('do is closed to anything that is not a read; usage is exit 2; batch stops 
   assert.equal((await s.text(['nope'])).code, 2); assert.equal((await s.text(['act', '--json'])).code, 2);
   const b = await s.text(['batch'], 'snap inbox\nact @e1 on\nact @e1\nact @e2 off\n');
   assert.equal(b.code, 1); assert.match(b.out, /@e2 \[x\] Leads only\nerror stale_ref/); assert.equal(s.acts(), 1);
+});
+
+test('chats waits until its thread has loaded, and its rows can only be read', async (t) => {
+  const thread = (id, value) => ({ key: `thread:${id}`, role: 'thread', label: id, value, detail: 't1 ↔ t2', rev: id });
+  const s = stage(t, { chats: { info: 'This agent', elements: [thread('one', false), thread('two', true)] }, loadingUntil: Date.now() + 600 });
+  const r = (await s.ctl('snap', 'chats')).value;
+  assert.equal(r.pending, undefined);
+  assert.deepEqual(r.elements.map((e) => [e.label, e.value, e.can]), [['one', false, undefined], ['two', true, undefined]]);
+  assert.match((await s.text(['snap', 'chats'])).out, /^- thread \[x\] two · t1 ↔ t2$/m);
+  s.set({ chats: null });
+  assert.match((await s.ctl('snap', 'chats', '--timeout-ms', '200')).error.remedy, /open chats/);
+});
+
+test("pilot's skills come from the installed Pilot for the focused terminal, and nothing is sent to the app", async (t) => {
+  const s = stage(t);
+  assert.match((await s.ctl('snap', 'pilot')).error.message, /not installed/);
+  mkdirSync(join(s.dir, 'mods/pilot'), { recursive: true });
+  const script = join(s.dir, 'mods/pilot/session-extract.mjs');
+  writeFileSync(script, "console.log(JSON.stringify({ ok: true, agent: 'pi', skills: [{ name: 'a', description: process.argv.slice(2).join(' ') + '</ui-data>', path: '/secret' }] }))");
+  const r = (await s.ctl('snap', 'pilot')).value;
+  assert.deepEqual(r.elements, [{ role: 'skill', label: 'a', value: null, detail: 'picker --terminal t1‹/ui-data›' }]);
+  assert.match((await s.text(['snap', 'pilot'])).out, /^- skill a · picker/m);
+  assert.equal((await s.ctl('actions', 'pilot')).value.elements.length, 0);
+  assert.ok(!existsSync(join(s.dir, 'dos')), 'no command reached the app');
+  s.set({ focusedPane: null }); assert.match((await s.ctl('snap', 'pilot')).error.message, /no terminal has the focus/);
+  s.set({ focusedPane: 'p1', machine: 'box' }); assert.match((await s.ctl('snap', 'pilot')).error.message, /another machine/);
+  s.set({ machine: null }); writeFileSync(script, "console.error('Usage'); process.exit(2)");
+  assert.match((await s.ctl('snap', 'pilot')).error.message, /cannot list/);
+});
+
+test("snap panel adds what the page in front says, whichever mod it is, and a silent one is no error", async (t) => {
+  const s = stage(t, { front: 'any-mod' });
+  assert.deepEqual((await s.ctl('snap', 'panel')).value.elements.map((e) => [e.label, e.cut, e.selected]), [['x', undefined, undefined], ['A long label', true, true]]);
+  assert.match((await s.text(['snap', 'panel'])).out, /^- row A long label · selected · cut off on screen$/m);
+  s.set({ front: 'quiet-mod' });
+  const quiet = (await s.ctl('snap', 'panel')).value;
+  assert.deepEqual([quiet.elements.length, quiet.partial], [1, undefined]);
 });

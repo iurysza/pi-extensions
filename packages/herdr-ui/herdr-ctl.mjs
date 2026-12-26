@@ -4,16 +4,17 @@
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createHerdrUi } from './index.mjs';
 
-const SURFACES = { inbox: ['t3-inbox', 't3-chrome'], project: ['t3-project'], panel: ['t3-tabs'] };
+const SURFACES = { inbox: ['t3-inbox', 't3-chrome'], project: ['t3-project'], panel: ['t3-tabs'], chats: ['chats'] };
+const OPENS = new Set(['project', 'chats']);
 // `do` passes only what changes nothing. Everything else moves focus, types, ends something or can't be undone.
 const READS = new Set(['status', 'ls', 'commands']);
-const MAX_TEXT = 6000, MAX_LABEL = 120, KEEP_REFS = 500, KEEP_MS = 3600_000, GRACE_MS = 25;
-const USAGE = `herdr-ctl here | snap [inbox|project|panel] | actions [surface] | act <@ref> [on|off] | fill <@ref> <text>
+const MAX_TEXT = 6000, MAX_LABEL = 120, KEEP_REFS = 500, KEEP_MS = 3600_000, GRACE_MS = 25, FRONT_MS = 400;
+const USAGE = `herdr-ctl here | snap [inbox|project|panel|chats|pilot] | actions [surface] | act <@ref> [on|off] | fill <@ref> <text>
           open <page> | do <status|ls|commands> | batch (one command per line on stdin)
 flags: --json  --mount <id>  --request <id>  --timeout-ms <n>  --all`;
 
@@ -83,9 +84,10 @@ function nameRefs(state, targets) {
 
 // ---- Herdr ----
 
-function app(env, args) {
+const app = (env, args) => start(env.HERDR_APP_BIN || 'herdr-app', args, env);
+function start(bin, args, env) {
   return new Promise((done) => {
-    const p = spawn(env.HERDR_APP_BIN || 'herdr-app', args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const p = spawn(bin, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '', err = '';
     const timer = setTimeout(() => p.kill('SIGKILL'), 5000);
     p.stdout.on('data', (d) => { out += d; }); p.stderr.on('data', (d) => { err += d; });
@@ -134,23 +136,44 @@ function here(ctx) {
 }
 
 /** Asked again while a mod says it is still loading, so an empty page isn't taken for the answer. */
-async function settled(ctx, mods) {
+async function settled(ctx, mods, wait = 1000) {
   const end = Date.now() + (ctx.timeout ?? 4000);
   for (;;) {
-    const all = await ask(ctx, mods, Math.min(ctx.timeout ?? 1000, 1000));
+    const all = await ask(ctx, mods, Math.min(ctx.timeout ?? wait, wait));
     if (!all.some((r) => r.pending) || Date.now() + 100 >= end) return all;
     await sleep(100);
   }
 }
 
-async function snap(ctx, surface) {
+/** Pilot's picker over the focused terminal. The popup isn't mounted while closed, so its own script answers and nothing opens. */
+async function pilotSkills(ctx) {
+  const [status, tree] = await Promise.all([appJson(ctx.env, ['status']), appJson(ctx.env, ['ls'])]);
+  const at = (tree.spaces ?? []).flatMap((s) => (s.tabs ?? []).flatMap((t) => (t.terminals ?? []).map((x) => ({ ...x, machine: s.machine })))).find((x) => x.pane === status.focused_pane);
+  if (!status.focused_pane || !at) refuse('unsupported', "no terminal has the focus, so Pilot's picker has no target");
+  if (at.machine) refuse('unsupported', `${at.terminal} is on another machine, whose skills can't be read here`);
+  const script = join(ctx.env.HERDR_APP_HOME || join(ctx.env.HOME || homedir(), '.config', 'herdr-app'), 'mods', 'pilot', 'session-extract.mjs');
+  if (!existsSync(script)) refuse('unsupported', 'Pilot is not installed in this Herdr');
+  const r = await start(process.execPath, [script, 'picker', '--terminal', at.terminal], ctx.env);
+  let said; try { said = JSON.parse(r.out); } catch { /* an older Pilot prints its usage */ }
+  if (!said?.ok || !Array.isArray(said.skills)) refuse('unsupported', said?.error ? `Pilot: ${clean(said.error)}` : 'this Pilot cannot list its skills', 'update Pilot');
+  return {
+    surface: 'pilot', space: status.space, overlays: covering(status), info: clean(`skill picker over ${at.terminal} (${said.agent}) · ${said.skills.length} skills`, 200),
+    elements: said.skills.map((s) => ({ role: 'skill', label: clean(s.name), value: null, detail: clean(s.description, 240) })),
+  };
+}
+
+async function snap(ctx, surface, { page = true } = {}) {
+  if (surface === 'pilot') return pilotSkills(ctx);
   const mods = SURFACES[surface];
-  if (!mods) refuse('unsupported', `no surface called ${clean(surface)}`, `herdr-ctl snap ${Object.keys(SURFACES).join('|')}`);
+  if (!mods) refuse('unsupported', `no surface called ${clean(surface)}`, `herdr-ctl snap ${[...Object.keys(SURFACES), 'pilot'].join('|')}`);
   const [status, tree, all] = await Promise.all([appJson(ctx.env, ['status']), appJson(ctx.env, ['ls']), settled(ctx, mods)]);
   const first = all.filter((r) => r.mod === mods[0]);
-  if (!first.length) refuse('unsupported', `${surface} isn't showing`, surface === 'project' ? 'herdr-ctl open project' : 'ask the person to show it');
+  if (!first.length) refuse('unsupported', `${surface} isn't showing`, OPENS.has(surface) ? `herdr-ctl open ${surface}` : 'ask the person to show it');
   const needs = new Set(first.flatMap((r) => r.needs ?? []));
   const said = all.filter((r) => r.mod === mods[0] || needs.has(r.mod));
+  // The page in front answers for itself. Not every mod does, so silence is short and no error.
+  const front = page && surface === 'panel' ? first.find((r) => /^[\w-]+$/.test(r.front ?? ''))?.front : undefined;
+  if (front) said.push(...await settled(ctx, [front], FRONT_MS));
   const mine = (tree.spaces ?? []).find((s) => s.tabs?.some((t) => t.terminals?.some((x) => x.terminal === ctx.env.HC_TERMINAL_ID)));
   const targets = said.flatMap((r) => r.elements.map((el) => ({ el, target: { surface, mod: r.mod, mount: r.mount, born: r.born, key: el.key, rev: el.rev } })));
   const refs = await withRefs(ctx.dir, ctx.env, (state) => nameRefs(state, targets.map((x) => x.target)));
@@ -163,7 +186,7 @@ async function snap(ctx, surface) {
     info: clean(said.map((r) => r.info).filter(Boolean).join(' · '), 200),
     elements: targets.map(({ el, target }, i) => ({
       ref: refs[i], role: clean(el.role, 20), label: clean(el.label), value: typeof el.value === 'string' ? clean(el.value) : el.value,
-      ...(el.count === undefined ? {} : { count: el.count }), ...(el.detail ? { detail: clean(el.detail) } : {}), ...(el.can ? { can: el.can } : {}), mount: target.mount,
+      ...(el.count === undefined ? {} : { count: el.count }), ...(el.detail ? { detail: clean(el.detail) } : {}), ...(el.cut ? { cut: true } : {}), ...(el.selected ? { selected: true } : {}), ...(el.can ? { can: el.can } : {}), mount: target.mount,
     })),
   };
 }
@@ -214,7 +237,7 @@ async function act(ctx, ref, change) {
 }
 
 async function open(ctx, page) {
-  const s = await snap(ctx, 'panel');
+  const s = await snap(ctx, 'panel', { page: false });
   const state = readJson(refsPath(ctx.dir, ctx.env)).refs;
   const el = s.elements.find((e) => state[e.ref].key === `page:${page}`);
   if (!el) refuse('unsupported', `no page called ${clean(page)} here`, 'herdr-ctl snap panel');
@@ -258,7 +281,7 @@ export function terse(v, all = false) {
   const lines = [head];
   let room = all ? Infinity : MAX_TEXT - head.length - 60, shown = 0;
   for (const e of v.elements) {
-    const line = [e.can ? e.ref : '-', e.role, mark(e.value), e.label + (e.count === undefined ? '' : ` (${e.count})`), mark(e.value) || e.value === null || e.value === '' ? null : `= ${e.value}`, e.detail && `· ${e.detail}`].filter(Boolean).join(' ');
+    const line = [e.can ? e.ref : '-', e.role, mark(e.value), e.label + (e.count === undefined ? '' : ` (${e.count})`), mark(e.value) || e.value === null || e.value === '' ? null : `= ${e.value}`, e.detail && `· ${e.detail}`, e.selected && '· selected', e.cut && '· cut off on screen'].filter(Boolean).join(' ');
     if ((room -= line.length + 1) < 0) break;
     lines.push(line); shown++;
   }
