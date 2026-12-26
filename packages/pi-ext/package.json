@@ -24,8 +24,8 @@
     "THIRD_PARTY_NOTICES.md"
   ],
   "dependencies": {
-    "@shikijs/cli": "^4.6.0",
-    "@sting8k/pi-vcc": "0.12.1",
+    "@shikijs/cli": "^4.8.2",
+    "@sting8k/pi-vcc": "0.13.1",
     "@tintinweb/pi-tasks": "0.9.1",
     "better-sqlite3": "^13.2.0",
     "diff": "^9.0.0",
@@ -45,8 +45,8 @@
     "@earendil-works/pi-coding-agent": "1.10.0",
     "@earendil-works/pi-tui": "1.10.0",
     "@types/semver": "^7.8.0",
-    "tsx": "^4.23.15",
-    "typebox": "^1.4.7",
+    "tsx": "^4.23.16",
+    "typebox": "^1.4.12",
     "typescript": "^6.0.3"
   },
   "publishConfig": {

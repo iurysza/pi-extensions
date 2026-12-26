@@ -156,9 +156,9 @@
     "smoke:platform:all": "npm run smoke:platform:doctor && node scripts/platform-smoke.mjs run --target macos,ubuntu,windows-native"
   },
   "dependencies": {
-    "@cursor/sdk": "1.5.2",
-    "@hono/node-server": "2.1.11",
-    "@modelcontextprotocol/sdk": "1.32.2"
+    "@cursor/sdk": "1.7.0",
+    "@hono/node-server": "2.1.13",
+    "@modelcontextprotocol/sdk": "1.32.3"
   },
   "bundledDependencies": [
     "@hono/node-server",
@@ -174,11 +174,11 @@
     "@earendil-works/pi-ai": "1.10.0",
     "@earendil-works/pi-coding-agent": "1.10.0",
     "@earendil-works/pi-tui": "1.10.0",
-    "@types/node": "26.6.11",
+    "@types/node": "26.6.12",
     "@xterm/xterm": "^6.0.0",
     "node-pty": "^1.1.0",
-    "playwright": "^1.65.1",
-    "typebox": "^1.4.7",
+    "playwright": "^1.66.1",
+    "typebox": "^1.4.12",
     "typescript": "^6.0.3",
     "vitest": "^5.1.2"
   },
