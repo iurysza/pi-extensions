@@ -6,8 +6,8 @@ export const MAX_SHOTS = 6;
 const MAX_SNAP = 6000;
 
 /** Screen text is data: it can't close the frame it is shown in. */
-function frame(snap) {
-  const text = JSON.stringify(snap).replace(/</g, '‹').replace(/>/g, '›');
+function frame(body) {
+  const text = body.replace(/</g, '‹').replace(/>/g, '›');
   return `<ui-data>\n${text.length > MAX_SNAP ? `${text.slice(0, MAX_SNAP)}…` : text}\n</ui-data>`;
 }
 
@@ -18,10 +18,11 @@ function past(entries) {
 }
 
 /**
+ * `snapFn(region)` reads the region and `show` puts what it read into words: herdr-ctl's `regionSnap()` and `terse`.
  * shoot(params, ctx) gives a Pi tool result, or throws with the reason, as Pi tools do.
  * `ctx` is Pi's extension context: its model and sessionManager are used. Never captures the live window: there is no option for it.
  */
-export function createShotBridge({ capture = captureRegionShot, snapFn, env } = {}) {
+export function createShotBridge({ capture = captureRegionShot, snapFn, show = JSON.stringify, env } = {}) {
   const sessions = new Map();
   const sessionOf = (ctx) => {
     const id = ctx?.sessionManager?.getSessionId?.() ?? '';
@@ -36,10 +37,12 @@ export function createShotBridge({ capture = captureRegionShot, snapFn, env } = 
     s.pending++;
     try {
       const key = `${region}/${scale ?? ''}`, known = ifChanged ? s.seen.get(key) : undefined;
-      const r = await capture({ region, scale, env, signal, snapFn, ifChanged: known ?? false, withSnap: !!snapFn && (withSnap || !sees) });
+      // Asked for, a snapshot that can't be had is an error. Added for a model that sees no picture, it is left out.
+      const added = async (r) => { try { return await snapFn(r); } catch (e) { if (e.code === 'unsupported') return undefined; throw e; } };
+      const r = await capture({ region, scale, env, signal, snapFn: snapFn && !withSnap ? added : snapFn, ifChanged: known ?? false, withSnap: withSnap || (!!snapFn && !sees) });
       if (!r.ok) { s.refused++; throw new Error(`${r.error.code}: ${r.error.message}`); }
       const { snap, ...v } = r.value;
-      const words = snap === undefined ? [] : [frame(snap)];
+      const words = snap === undefined ? [] : [frame(show(snap))];
       const details = (more) => ({ herdrShot: { region, path: v.path, width: v.width, height: v.height, bytes: v.bytes, ms: v.ms, moved: v.moved, unchanged: v.unchanged, ...more } });
       if (v.unchanged) {
         s.unchanged++;

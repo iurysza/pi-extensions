@@ -7,7 +7,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { inflateSync } from 'node:zlib';
 
 export const REGIONS = ['panel', 'window', 'sidebar', 'work', 'overlay'];
@@ -197,7 +197,8 @@ async function look(ctx) {
   try { status = JSON.parse(await ctx.exec(ctx.bin, ['status'])); } catch (e) { return refuse('view_unavailable', `Herdr did not say what it shows: ${e.message}`); }
   // Unknown is not empty: a Herdr that stops reporting overlays must not read as "nothing is in the way".
   if (!Array.isArray(status.overlays)) refuse('view_unavailable', 'Herdr did not say whether anything covers the window');
-  const overlays = [...status.overlays, ...(await ctx.overlaysCheck?.(status) ?? [])];
+  // As herdr-ctl's act has it: Herdr lists its notices as overlays, but a toast is part of the picture, not in its way.
+  const overlays = [...status.overlays, ...(await ctx.overlaysCheck?.(status) ?? [])].filter((name) => name !== 'toast');
   if (ctx.region === 'overlay') refuse('view_unavailable', overlays.length ? 'Herdr reports no bounds for an overlay, so its crop cannot be proved' : 'no overlay is open');
   if (overlays.length) refuse('occluded_by_overlay', `${overlays.join(', ')} is open over the window`);
   if (!(status.zoom > 0) || !/^[\w-][\w.-]*$/.test(status.layout ?? '')) refuse('view_unavailable', 'Herdr did not say which layout it shows');
@@ -242,7 +243,11 @@ async function capture(o) {
   // The window that is checked has to be the window that is captured.
   const exec = runner({ ...env, HERDR_APP_HOME: appHome }, o.signal);
   const ctx = { region, appHome, exec, bin: env.HERDR_APP_BIN || 'herdr-app', overlaysCheck: o.overlaysCheck };
-  const snap = () => withSnap ? snapFn(region) : null;
+  const snap = async () => {
+    if (!withSnap) return null;
+    // herdr-ctl's refusals keep their own code.
+    try { return await snapFn(region); } catch (e) { return refuse(/^[a-z_]+$/.test(e.code ?? '') ? e.code : 'capture_failed', e.message); }
+  };
   const [snapBefore, before] = await Promise.all([snap(), look(ctx)]);
 
   const shots = privateDir(), dir = mkdtempSync(join(shots, 'raw-')), raw = join(dir, 'window.png');
@@ -300,17 +305,6 @@ export async function captureRegionShot(options) {
 
 // ---- Command line ----
 
-/** What the sibling herdr-ctl says about the same region, when it is there. */
-function siblingSnap(env) {
-  const cli = fileURLToPath(new URL('./herdr-ctl.mjs', import.meta.url)), surface = { sidebar: ['inbox'], panel: ['project', 'panel'] };
-  if (!existsSync(cli)) return undefined;
-  const exec = runner(env);
-  return async (region) => {
-    for (const s of surface[region] ?? []) try { return JSON.parse(await exec(process.execPath, [cli, 'snap', s, '--json'])).value; } catch { /* not showing: the next one */ }
-    return refuse('unsupported', `herdr-ctl has no snapshot of ${region}`);
-  };
-}
-
 function parse(argv) {
   const o = {}, rest = [];
   for (let i = 0; i < argv.length; i++) {
@@ -330,18 +324,19 @@ function parse(argv) {
   return { ...o, region: rest[0] };
 }
 
-/** `herdr-ctl shot …`, with or without the leading `shot`. Returns the exit code: 0, 1 refused, 2 bad arguments. */
-export async function main(argv, env = process.env) {
+/** A shot in one line, for people and models. */
+export const describe = (v) => v.unchanged ? `unchanged ${v.region}` : `${v.path} ${v.width}x${v.height} ${v.bytes} bytes${v.moved ? ', moved during the capture' : ''}`;
+
+/** `herdr-ctl shot …`, with or without the leading `shot`. Returns the exit code: 0, 1 refused, 2 bad arguments. herdr-ctl gives `snapFn` and its own `print`. */
+export async function main(argv, env = process.env, { snapFn, print = (r) => r.ok ? describe(r.value) : `error ${r.error.code}: ${r.error.message}` } = {}) {
   const signals = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 };
   for (const [name, code] of Object.entries(signals)) process.once(name, () => { discardRaw(); process.exit(code); });
   let r;
   try {
-    const o = parse(argv);
-    r = await captureRegionShot({ ...o, env, snapFn: o.withSnap ? siblingSnap(env) : undefined });
+    r = await captureRegionShot({ ...parse(argv), env, snapFn });
+    if (r.ok) delete r.value.hash; // for callers in this process; the command line remembers its own
   } catch (e) { r = { ok: false, error: { code: e.code ?? 'internal', message: e.message } }; }
-  if (argv.includes('--json')) console.log(JSON.stringify({ version: 1, ...r }));
-  else if (!r.ok) console.log(`error ${r.error.code}: ${r.error.message}`);
-  else console.log(r.value.unchanged ? `unchanged ${r.value.region}` : `${r.value.path} ${r.value.width}x${r.value.height} ${r.value.bytes} bytes${r.value.moved ? ', moved during the capture' : ''}`);
+  console.log(argv.includes('--json') ? JSON.stringify({ version: 1, ...r }) : print(r));
   return r.ok ? 0 : r.error.code === 'invalid_request' ? 2 : 1;
 }
 

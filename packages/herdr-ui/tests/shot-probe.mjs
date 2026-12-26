@@ -1,13 +1,13 @@
 // Real captures of a disposable demo window: time as a caller sees it, JPEG bytes, and whether a raw window file is left.
 //   DEMO=/private/tmp/<name> control-room.sh do node <this file> [runs]
-// For frame freshness and cold starts, use the bench: stage1-deterministic.mjs --cli shot.mjs --only capture
+// For frame freshness and cold starts, use the bench: stage1-deterministic.mjs --cli herdr-ctl.mjs --only capture
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const runs = Number(process.argv[2] ?? 20), cli = fileURLToPath(new URL('../shot.mjs', import.meta.url));
+const runs = Number(process.argv[2] ?? 20), cli = fileURLToPath(new URL('../herdr-ctl.mjs', import.meta.url));
 const shots = join(realpathSync(tmpdir()), `herdr-shots-${process.getuid()}`);
 const quant = (list, q) => list.toSorted((a, b) => a - b)[Math.max(0, Math.ceil(list.length * q) - 1)];
 

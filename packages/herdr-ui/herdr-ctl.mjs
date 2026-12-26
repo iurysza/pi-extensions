@@ -16,6 +16,7 @@ const READS = new Set(['status', 'ls', 'commands']);
 const MAX_TEXT = 6000, MAX_LABEL = 120, KEEP_REFS = 500, KEEP_MS = 3600_000, GRACE_MS = 25, FRONT_MS = 400, AFTER_MS = 600;
 const USAGE = `herdr-ctl here | snap [inbox|project|panel|chats|pilot] | actions [surface] | act <@ref> [on|off] | fill <@ref> <text>
           open <page> | do <status|ls|commands> | batch (one command per line on stdin)
+          shot <panel|window|sidebar|work|overlay> [--out <file>] [--scale 768|1024|1280] [--quality 72] [--if-changed] [--with-snap]
 flags: --json  --mount <id>  --request <id>  --timeout-ms <n>  --all (only when a list ends in "… more")`;
 
 class Refused extends Error {
@@ -250,6 +251,23 @@ async function open(ctx, page) {
   return act(ctx, el.ref, { value: true });
 }
 
+/** The snapshot that goes with a shot of a region, for shot.mjs. The panel says which page it shows, so a hidden Project isn't waited for. */
+export function regionSnap(env = process.env) {
+  return async (region) => {
+    if (region !== 'sidebar' && region !== 'panel') refuse('unsupported', `there is no snapshot of ${clean(region)}, only of sidebar and panel`);
+    const ctx = { env, dir: home() };
+    if (region === 'sidebar') return snap(ctx, 'inbox');
+    const panel = await snap(ctx, 'panel');
+    return panel.elements.some((e) => e.label === 'project' && e.value === true) ? snap(ctx, 'project') : panel;
+  };
+}
+
+/** Loaded only when asked for, so no other command pays for it. */
+async function shot(argv, env) {
+  const { describe, main: take } = await import('./shot.mjs');
+  return take(argv, env, { snapFn: regionSnap(env), print: (r) => r.ok ? [describe(r.value), ...(r.value.snap ? [frame(terse(r.value.snap))] : [])].join('\n') : print(r, {}) });
+}
+
 const words = (line) => (line.match(/"(?:[^"\\]|\\.)*"|\S+/g) ?? []).map((w) => w.startsWith('"') ? JSON.parse(w) : w);
 
 async function run(ctx, [verb, ...args]) {
@@ -322,6 +340,7 @@ export function parse(argv) {
 }
 
 export async function main(argv, env = process.env) {
+  if (argv.find((a) => a !== '--json') === 'shot') return shot(argv, env);
   let o = { json: argv.includes('--json') }, r;
   try {
     o = parse(argv);

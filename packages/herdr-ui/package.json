@@ -9,7 +9,8 @@
       "default": "./index.mjs"
     },
     "./bundle": "./bundle.mjs",
-    "./herdr-ctl": "./herdr-ctl.mjs"
+    "./herdr-ctl": "./herdr-ctl.mjs",
+    "./pi-shot-bridge": "./pi-shot-bridge.mjs"
   },
   "bin": {
     "herdr-ui": "./cli.mjs",
@@ -20,6 +21,8 @@
     "index.d.mts",
     "cli.mjs",
     "herdr-ctl.mjs",
+    "shot.mjs",
+    "pi-shot-bridge.mjs",
     "bundle.mjs",
     "README.md",
     "LICENSE"

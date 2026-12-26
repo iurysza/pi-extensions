@@ -246,3 +246,11 @@ test("herdr_ui cards count a snapshot and show what an act did", () => {
   const gone = text("error stale_ref: gone\nremedy: herdr-ctl snap inbox");
   assert.equal(s.failed!(gone), true); assert.equal(s.errorSummary!(gone, {}), "error stale_ref: gone");
 });
+test("herdr_ui shot cards give the picture's size, count and what happened to it", () => {
+  const s = cardSpecs.herdr_ui, args = { verb: "shot", region: "panel", withSnap: true };
+  const shot = (more: object) => ({ content: [{ type: "text", text: "panel 437x768" }], details: { herdrShot: { width: 437, height: 768, bytes: 33867, sent: 33867, shot: 2, ...more } } });
+  assert.equal(`${s.headline(args)} ${s.target(args)}`, "look panel with snap");
+  assert.equal(s.summary(shot({}), args), "437x768 · 33 KB · shot 2 of 6");
+  assert.equal(s.summary(shot({ sent: 0, moved: true }), args), "437x768 · 33 KB · shot 2 of 6 · saved, not sent · changed during capture");
+  assert.equal(s.summary(shot({ unchanged: true }), args), "unchanged");
+});

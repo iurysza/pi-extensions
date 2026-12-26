@@ -54,7 +54,9 @@ writeFileSync(FAKE, `#!${process.execPath}
 const fs = require('fs'), { join, dirname } = require('path'), home = process.env.HERDR_APP_HOME, f = (n) => join(home, n);
 const [cmd, path] = process.argv.slice(2);
 if (cmd === 'status') process.stdout.write(fs.readFileSync(f('status.json')));
+if (cmd === 'ls' || cmd === 'do') process.exit(require('child_process').spawnSync(process.execPath, [${JSON.stringify(fileURLToPath(new URL('./fake-herdr-app.mjs', import.meta.url)))}, cmd, path], { env: { ...process.env, FAKE: home }, stdio: 'inherit' }).status);
 if (cmd === 'shot') {
+  if (fs.existsSync(f('state-after.json'))) fs.renameSync(f('state-after.json'), f('state.json'));
   fs.appendFileSync(f('shots.log'), JSON.stringify({ path, mode: fs.statSync(dirname(path)).mode & 0o777 }) + '\\n');
   fs.copyFileSync(f('window.png'), path);
   if (fs.existsSync(f('after.json'))) fs.renameSync(f('after.json'), f('status.json'));
@@ -147,13 +149,51 @@ test('anything over the window refuses the shot', async () => {
   assert.equal(await code(demo().shot('panel', { overlaysCheck: async () => ['menu'] })), 'occluded_by_overlay');
 
   const during = demo();
-  during.put('after.json', { ...STATUS, overlays: ['toast'] });
+  during.put('after.json', { ...STATUS, overlays: ['toast', 'help'] });
   assert.equal(await code(during.shot('panel')), 'occluded_by_overlay');
   noRaw(during);
 
   const float = demo({ status: { floats: { pill: { bounds: [1000, 2, 50, 5] } } } });
   assert.equal(await code(float.shot('panel')), 'occluded_by_overlay');
   assert.equal((await float.shot('sidebar')).ok, true);
+});
+
+test('a toast does not refuse a shot, before or during it, and hides no real overlay', async () => {
+  const d = demo({ status: { overlays: ['toast', 'toast'] } });
+  for (const region of ['panel', 'window', 'sidebar']) assert.equal((await d.shot(region)).ok, true);
+  d.put('status.json', STATUS); d.put('after.json', { ...STATUS, overlays: ['toast'] });
+  assert.equal((await d.shot('panel')).ok, true);
+  d.put('status.json', { ...STATUS, overlays: ['toast', 'pilot'] });
+  const r = await d.shot('panel');
+  assert.deepEqual(r.error, { code: 'occluded_by_overlay', message: 'pilot is open over the window' });
+  noRaw(d);
+});
+
+test('herdr-ctl shot answers in the bench contract, and --with-snap uses its own snapshots', { skip: process.platform !== 'darwin' }, async () => {
+  const d = demo(), inbox = { mount: 'aaaaaa', born: '1', label: 'Leads only', on: false }, out = join(d.home, 'side.jpg');
+  d.put('state.json', inbox);
+  const cli = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL('../herdr-ctl.mjs', import.meta.url)), ...args], { env: d.env, encoding: 'utf8' });
+  const json = (...args) => JSON.parse(cli(...args, '--json').stdout);
+
+  const plain = json('shot', 'sidebar', '--out', out);
+  assert.deepEqual(Object.keys(plain), ['version', 'ok', 'value']);
+  assert.deepEqual(Object.keys(plain.value).sort(), ['bytes', 'height', 'moved', 'ms', 'path', 'region', 'unchanged', 'width']);
+  assert.deepEqual([plain.version, plain.value.path, plain.value.bytes], [1, out, statSync(out).size]);
+
+  const still = json('shot', 'sidebar', '--with-snap');
+  assert.equal(still.value.moved, false, 'the same state has the same refs');
+  assert.deepEqual(still.value.snap.elements, json('snap', 'inbox').value.elements);
+
+  d.put('state-after.json', { ...inbox, on: true });
+  const moved = json('shot', 'sidebar', '--with-snap');
+  assert.equal(moved.value.moved, true);
+  assert.equal(moved.value.snap.elements[0].value, true);
+
+  const text = cli('shot', 'sidebar', '--with-snap').stdout;
+  assert.match(text, /\.jpg \d+x\d+ \d+ bytes\n<ui-data>\n[^]*Leads only\n<\/ui-data>\n$/);
+  assert.equal(json('shot', 'work', '--with-snap').error.code, 'unsupported');
+  assert.equal(cli('shot').status, 2);
+  noRaw(d);
 });
 
 test('the live home is refused, directly, by default and through a link', async () => {
@@ -298,6 +338,14 @@ test('a text-only model gets the path and the snapshot, never an image', async (
   assert.ok(r.content[0].text.includes(JPEG));
   assert.equal(r.content[0].text.match(/<\/ui-data>/g).length, 1, 'screen text cannot close its frame');
   assert.equal(r.details.herdrShot.sent, 0);
+});
+
+test('a snapshot asked for must be had; one added for a text-only model may be missing', async () => {
+  const none = async () => { throw Object.assign(new Error('no snapshot'), { code: 'unsupported' }); };
+  const d = demo(), bridge = createShotBridge({ env: d.env, snapFn: none, capture: (o) => captureRegionShot({ ...o, encode: async ({ output }) => writeFileSync(output, readFileSync(JPEG)) }) });
+  const r = await bridge.shoot({ region: 'work' }, pi(['text']));
+  assert.ok(!r.content[0].text.includes('<ui-data>'));
+  await assert.rejects(bridge.shoot({ region: 'work', withSnap: true }, pi(['image'])), /^Error: unsupported: no snapshot/);
 });
 
 test('a PNG is never sent, a refusal costs no shot, and unchanged is free', async () => {
