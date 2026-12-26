@@ -114,6 +114,30 @@ function createHarness(t: TestContext, options?: {
     },
   };
 }
+/**
+ * Mock clock whose intervals stop when cleared from their own callback, as real ones do.
+ * Node 22.19's mock setInterval re-queues itself after such a clear, so build intervals
+ * from its mock setTimeout. Advance by at most one interval per tick.
+ */
+function enableIntervalClock(t: TestContext, now: number) {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now });
+  const cancels = new Map<unknown, () => void>();
+  t.mock.method(globalThis, "setInterval", (callback: () => void, ms: number) => {
+    let timer: ReturnType<typeof setTimeout>;
+    const handle = {};
+    const step = () => {
+      callback();
+      if (cancels.has(handle)) timer = setTimeout(step, ms);
+    };
+    timer = setTimeout(step, ms);
+    cancels.set(handle, () => clearTimeout(timer));
+    return handle;
+  });
+  t.mock.method(globalThis, "clearInterval", (handle: unknown) => {
+    cancels.get(handle)?.();
+    cancels.delete(handle);
+  });
+}
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
 
 for (const contextUsage of [undefined, null]) {
@@ -321,7 +345,7 @@ test("does no idle work between turns: one wake at the threshold, then nothing",
 });
 
 test("watches for a warm entry for one minute after a warming decision, then stops", async (t) => {
-  t.mock.timers.enable({ apis: ["Date", "setInterval", "setTimeout"], now: 1_000_000 });
+  enableIntervalClock(t, 1_000_000);
   const h = createHarness(t);
   await h.fire("session_start");
   await h.fire("cache_warming_decision", { action: "stop" });
