@@ -118,6 +118,42 @@ function isCompatibleCursorAssistantMeasurement(assistant: AssistantMessage, mod
 	return assistant.api === model.api && assistant.provider === model.provider && assistant.model === model.id;
 }
 
+// Text Pi's convertToLlm puts in front of a compaction summary. Not exported from the package
+// root; test/cursor-usage-accounting.test.ts pins it against the real convertToLlm output.
+const COMPACTION_SUMMARY_MARKER = "The conversation history before this point was compacted into the following summary:";
+
+function getFiniteTimestamp(message: Context["messages"][number]): number | undefined {
+	const { timestamp } = message as { timestamp?: unknown };
+	return typeof timestamp === "number" && Number.isFinite(timestamp) ? timestamp : undefined;
+}
+
+function isCompactionSummary(message: Context["messages"][number]): boolean {
+	const { role, content } = message as { role?: unknown; content?: unknown };
+	if (role === "compactionSummary") return true;
+	if (role !== "user") return false;
+	if (typeof content === "string") return content.startsWith(COMPACTION_SUMMARY_MARKER);
+	if (!Array.isArray(content)) return false;
+	const first = content[0] as { type?: unknown; text?: unknown } | undefined;
+	return first?.type === "text" && typeof first.text === "string" && first.text.startsWith(COMPACTION_SUMMARY_MARKER);
+}
+
+/**
+ * Pi puts a compaction summary, stamped with the compaction time, in front of the older messages it keeps.
+ * A reply that follows a strictly newer summary measured the pre-compaction context. Both timestamps must
+ * be finite; anything else keeps the floor.
+ */
+function predatesCompaction(context: Context, index: number): boolean {
+	const replyTime = getFiniteTimestamp(context.messages[index]);
+	if (replyTime === undefined) return false;
+	for (let before = 0; before < index; before += 1) {
+		const message = context.messages[before];
+		if (!isCompactionSummary(message)) continue;
+		const summaryTime = getFiniteTimestamp(message);
+		if (summaryTime !== undefined && summaryTime > replyTime) return true;
+	}
+	return false;
+}
+
 function getLastAcceptedContextOccupancy(context: Context, model: Model<Api>): number {
 	for (let index = context.messages.length - 1; index >= 0; index -= 1) {
 		const message = context.messages[index];
@@ -128,7 +164,9 @@ function getLastAcceptedContextOccupancy(context: Context, model: Model<Api>): n
 		const { usage } = assistant;
 		const total =
 			usage.totalTokens || usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
-		if (Number.isFinite(total) && total > 0 && total <= model.contextWindow) return total;
+		if (!Number.isFinite(total) || total <= 0 || total > model.contextWindow) continue;
+		// Checked once, for the selected measurement only. Earlier replies predate the same summary.
+		return predatesCompaction(context, index) ? 0 : total;
 	}
 	return 0;
 }

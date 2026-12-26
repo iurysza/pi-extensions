@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { InteractionUpdateSchema, TurnEndedUpdateSchema } from "@cursor/sdk";
 import type { AssistantMessage, Context } from "@earendil-works/pi-ai";
-import { calculateContextTokens } from "@earendil-works/pi-coding-agent";
+import { calculateContextTokens, convertToLlm } from "@earendil-works/pi-coding-agent";
 import {
 	applyCursorApproximateUsage,
 	applyCursorUsage,
@@ -278,6 +278,100 @@ describe("cursor usage accounting", () => {
 		applyCursorUsage(partial, model, context, 7);
 		expect(partial.usage.cacheRead).toBe(0);
 		expect(partial.usage.totalTokens).toBeGreaterThanOrEqual(50_150);
+	});
+
+	describe("after compaction", () => {
+		// Shapes mirror what Pi sends a provider: convertToLlm turns compactionSummary into a user
+		// message stamped with the compaction time, placed before older kept messages.
+		type ContextMessage = Context["messages"][number];
+		const user = (timestamp: number, content = "Next."): ContextMessage => ({ role: "user", content, timestamp });
+		const summary = (timestamp: number): ContextMessage => ({
+			role: "user",
+			content: [{ type: "text", text: "The conversation history before this point was compacted into the following summary:\n\n<summary>\nWork so far.\n</summary>" }],
+			timestamp,
+		});
+		const reply = (timestamp: number, totalTokens: number, text = "Reply."): AssistantMessage => {
+			const message = makeAssistantMessage([{ type: "text", text }]);
+			return { ...message, timestamp, usage: { ...message.usage, totalTokens } };
+		};
+		const usageFor = (messages: ContextMessage[], timestamp = 10_000): AssistantMessage => {
+			const partial = { ...makeAssistantMessage([{ type: "text", text: "Hi." }]), timestamp };
+			applyCursorUsage(partial, makeModel(), { systemPrompt: "Be helpful.", messages }, 7);
+			return partial;
+		};
+
+		it("does not floor on a reply kept from before the compaction", () => {
+			const messages = [summary(500), user(100), reply(110, 90_000), user(120)];
+			expect(usageFor(messages).usage.totalTokens).toBeLessThan(1_000);
+		});
+
+		it("floors again from the first fresh reply after compaction", () => {
+			const kept = [summary(500), user(100), reply(110, 90_000)];
+			const first = usageFor([...kept, user(600)], 610);
+			expect(first.usage.totalTokens).toBeLessThan(1_000);
+			// A fresh measurement after the summary is trusted as a floor.
+			const measured = reply(610, 30_000);
+			expect(usageFor([...kept, user(600), measured, user(700)]).usage.totalTokens).toBe(30_000);
+			// Estimates copied forward stay at the fresh size instead of the pre-compaction size.
+			const estimated = { ...first, stopReason: "stop" as const };
+			const next = usageFor([...kept, user(600), estimated, user(700)]).usage.totalTokens;
+			expect(next).toBeGreaterThanOrEqual(first.usage.totalTokens);
+			expect(next).toBeLessThan(1_000);
+		});
+
+		it("ignores replies kept across a repeated compaction", () => {
+			// Compaction 1 at 500, compaction 2 at 900. The 610 reply was fresh after 1 but predates 2.
+			const messages = [summary(900), user(600), reply(610, 60_000), user(700), reply(710, 70_000), user(950)];
+			expect(usageFor(messages).usage.totalTokens).toBeLessThan(1_000);
+			expect(usageFor([...messages, reply(960, 20_000), user(970)]).usage.totalTokens).toBe(20_000);
+		});
+
+		it("matches the summary text Pi's convertToLlm produces", () => {
+			const [converted] = convertToLlm([{ role: "compactionSummary", summary: "Work.", tokensBefore: 90_000, timestamp: 500 }]);
+			expect(converted).toMatchObject({ role: "user", timestamp: 500 });
+			expect(usageFor([converted as ContextMessage, user(100), reply(110, 90_000), user(120)]).usage.totalTokens).toBeLessThan(1_000);
+		});
+
+		it("detects an unconverted compactionSummary role", () => {
+			const raw = { role: "compactionSummary", summary: "Work.", tokensBefore: 90_000, timestamp: 500 } as unknown as ContextMessage;
+			expect(usageFor([raw, user(100), reply(110, 90_000), user(120)]).usage.totalTokens).toBeLessThan(1_000);
+		});
+
+		it("keeps the floor when an unrelated newer message is injected ahead of replies", () => {
+			const checkpoint = { role: "system", content: "Be helpful.", timestamp: 500 } as ContextMessage;
+			const custom = { role: "custom", customType: "ext", content: "Note.", display: false, timestamp: 500 } as unknown as ContextMessage;
+			for (const injected of [checkpoint, custom, user(500, "Extension note.")]) {
+				expect(usageFor([injected, user(100), reply(110, 90_000), user(120)]).usage.totalTokens).toBe(90_000);
+			}
+		});
+
+		it("keeps the floor unless both timestamps are finite and the summary is strictly newer", () => {
+			const at = (timestamp: unknown) => ({ ...reply(0, 90_000), timestamp }) as unknown as AssistantMessage;
+			const undatedSummary = { ...summary(0), timestamp: undefined } as unknown as ContextMessage;
+			const cases: Array<[string, ContextMessage[]]> = [
+				["absent reply time", [summary(500), user(100), at(undefined), user(120)]],
+				["NaN reply time", [summary(500), user(100), at(Number.NaN), user(120)]],
+				["absent summary time", [undatedSummary, user(100), reply(110, 90_000), user(120)]],
+				["NaN summary time", [summary(Number.NaN), user(100), reply(110, 90_000), user(120)]],
+				["equal times", [summary(110), user(100), reply(110, 90_000), user(120)]],
+			];
+			for (const [name, messages] of cases) {
+				expect(usageFor(messages).usage.totalTokens, name).toBe(90_000);
+			}
+		});
+
+		it("still reports a genuinely large kept context", () => {
+			const big = "x".repeat(4 * 100_000);
+			const messages = [summary(500), user(100, big), reply(110, 120_000), user(120)];
+			expect(usageFor(messages).usage.totalTokens).toBeGreaterThan(100_000);
+		});
+
+		it("keeps the floor when no newer message precedes the reply", () => {
+			// Leading timestamp-0 injections (system checkpoint, optmem wake view) are not compactions.
+			const wake: ContextMessage = { role: "user", content: "Memory view.", timestamp: 0 };
+			const messages = [wake, user(100), reply(110, 90_000), user(120), reply(130, 95_000, "Tool."), user(140)];
+			expect(usageFor(messages).usage.totalTokens).toBe(95_000);
+		});
 	});
 
 	it("rejects over-window prior assistant occupancy from the compaction poison fixture", () => {
