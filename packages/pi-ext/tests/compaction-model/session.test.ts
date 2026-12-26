@@ -269,6 +269,30 @@ scenario("a preset is sent to the summary model and named in the status",
     assert.match(await h.status(), /^Prompt: Pi's$/m);
   });
 
+// Longer than the 250 ms idle poll that used to start the second compaction.
+const afterSettling = () => new Promise<void>((r) => setTimeout(r, 600));
+
+// Seen live on 2026-12-26: 140.8k -> prepared summary applied, then a second "threshold" compaction from 53.4k.
+scenario("a final reply over both thresholds compacts once, not twice",
+  () => ({ sizes: [1000, 56_000, 57_000, 75_000], onTool: pause, answer: answerAll("PREPARED") }),
+  async (h) => {
+    await h.session.prompt("go");
+    await afterSettling();
+    assert.deepEqual(h.events, ["before:threshold", "compact:true"]);
+    assert.equal(h.compactions().length, 1);
+    assert.equal(h.reports().length, 1);
+    assert.ok(h.reports()[0].prepared);
+  });
+
+scenario("a final reply over only the hard threshold still compacts once",
+  () => ({ sizes: [1000, 65_000], onTool: pause, settings: { hardThresholdPercent: 60, backgroundThresholdPercent: null }, answer: answerAll("HARD") }),
+  async (h) => {
+    await h.session.prompt("go");
+    await afterSettling();
+    assert.deepEqual(h.events, ["before:manual", "compact:true"]);
+    assert.equal(h.reports()[0].reason, "threshold");
+  });
+
 test("agent_end does not compact again right after a compaction", async () => {
   const previousDir = process.env.PI_CODING_AGENT_DIR;
   const dir = mkdtempSync(join(tmpdir(), "compaction-agent-end-"));

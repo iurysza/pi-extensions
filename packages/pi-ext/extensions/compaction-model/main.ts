@@ -389,19 +389,28 @@ export default function compactionModel(pi: ExtensionAPI): void {
     if (shouldPrepare(state, usage, loaded.config.backgroundThresholdPercent)) prepareInBackground(ctx, loaded, usage.tokens);
   });
 
-  // Pi compacts mid-run when its reserveTokens says so. This covers models without that override, once the agent is idle.
-  pi.on("agent_end", async (_event, ctx) => {
-    if (EXIT_CHILD || thresholdRun) return;
+  /** Whether the context is over hardThresholdPercent now, going by a reply newer than the last compaction. */
+  function overHardThreshold(ctx: ExtensionContext): boolean {
     // Nothing was added since the last compaction. When something was, Pi reports unknown usage until
     // the next successful reply, so overThreshold is false after an aborted or failed turn too.
-    if (ctx.sessionManager.getLeafEntry()?.type === "compaction") return;
+    if (ctx.sessionManager.getLeafEntry()?.type === "compaction") return false;
     const loaded = load(ctx);
-    if (!loaded || !overThreshold(ctx.getContextUsage(), loaded.config.hardThresholdPercent)) return;
+    return !!loaded && overThreshold(ctx.getContextUsage(), loaded.config.hardThresholdPercent);
+  }
+
+  // Pi compacts mid-run when its reserveTokens says so. This covers models without that override, once the agent is idle.
+  pi.on("agent_end", async (_event, ctx) => {
+    if (EXIT_CHILD || thresholdRun || !overHardThreshold(ctx)) return;
     thresholdRun = true;
     const startWhenIdle = (tries: number) => {
       if (!ctx.isIdle()) {
         if (tries > 0) setTimeout(() => startWhenIdle(tries - 1), 250);
         else thresholdRun = false;
+        return;
+      }
+      // Pi runs its own threshold check after agent_end, so it may have compacted while we waited.
+      if (!overHardThreshold(ctx)) {
+        thresholdRun = false;
         return;
       }
       ctx.compact({

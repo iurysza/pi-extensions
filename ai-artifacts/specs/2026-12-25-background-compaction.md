@@ -51,7 +51,7 @@ In the settings UI, `Edit custom prompt…` opens with the active preset's text.
 
 The older `model`, `thinkingLevel` and `thresholdPercent` still work.
 
-`hardThresholdPercent` acts when the agent is idle. Mid-run compaction follows Pi's own `compaction.reserveTokens`, so set that to 30% of the window for a mid-run limit of 70%. The idle check does nothing when the last session entry is a compaction.
+`hardThresholdPercent` acts when the agent is idle. Mid-run compaction follows Pi's own `compaction.reserveTokens`, so set that to 30% of the window for a mid-run limit of 70%. Pi runs its own check after `agent_end`, so the idle check looks at the context size again just before it compacts. It does nothing when Pi has already compacted and no reply has arrived since.
 
 ## Things to know
 
