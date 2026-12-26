@@ -1,0 +1,183 @@
+{
+  "version": 1,
+  "socketPathTemplate": "${NEXUS_REMIND_SOCK_DIR:-~/.local/state/nexus/remind}/<pi.session.id>.sock",
+  "limits": {
+    "maxRequestBytes": 4096,
+    "maxSidecarBytes": 65536,
+    "sidecarModeOctal": "0600",
+    "socketDirModeOctal": "0700",
+    "socketModeOctal": "0600",
+    "dialTimeoutMs": 2000,
+    "readDeadlineMs": 10000,
+    "receiverConfirmTimeoutMs": 8000,
+    "reminderIdRegex": "^rem--(?:[a-z0-9][a-z0-9-]{0,47}--)?[0-9a-f]{6}$",
+    "occurrenceRegex": "^[A-Za-z0-9:._+-]{1,128}$",
+    "tokenRegex": "^[0-9a-f]{32}$",
+    "scheduledRegex": "^(?:[01]\\d|2[0-3]):[0-5]\\d$"
+  },
+  "sidecars": {
+    "oneshotValid": {
+      "id": "rem--proj--a1b2c3",
+      "kind": "oneshot",
+      "schedule": "in 20m",
+      "message": "Check PR 42 CI status",
+      "terminal": "t3bh",
+      "project": "proj",
+      "onDead": "cancel",
+      "sessionId": "19fbb7e7-34a4-4e76-8712-af394ffd771f",
+      "terminalCreatedMs": 1798293098147,
+      "token": "0123456789abcdef0123456789abcdef",
+      "createdAt": "2026-12-26T15:36:00Z",
+      "scheduledAt": "2026-12-26T15:56:00Z"
+    },
+    "routineScheduledFor": {
+      "id": "rem--proj--d4e5f6",
+      "kind": "routine",
+      "schedule": "every 15m",
+      "message": "Check deploy health; cancel once green",
+      "terminal": "t3bh",
+      "project": "proj",
+      "onDead": "cancel",
+      "sessionId": "19fbb7e7-34a4-4e76-8712-af394ffd771f",
+      "terminalCreatedMs": 1798293098147,
+      "token": "fedcba9876543210fedcba9876543210",
+      "createdAt": "2026-12-26T16:00:00Z",
+      "expiresAt": "2026-12-27T16:00:00Z"
+    },
+    "afterValid": {
+      "id": "rem--proj--112233",
+      "kind": "after",
+      "schedule": "after t3xx",
+      "message": "Review what t3xx finished",
+      "terminal": "t3bh",
+      "watchTerminal": "t3xx",
+      "project": "proj",
+      "onDead": "cancel",
+      "sessionId": "19fbb7e7-34a4-4e76-8712-af394ffd771f",
+      "terminalCreatedMs": 1798293098147,
+      "token": "abcdef0123456789abcdef0123456789",
+      "afterEventId": "after:2026-12-26T16:20:00Z-a1b2c3",
+      "createdAt": "2026-12-26T16:20:00Z"
+    }
+  },
+  "requests": {
+    "oneshotValid": {
+      "v": 1,
+      "id": "rem--proj--a1b2c3",
+      "occurrence": "2026-12-26T15:56:00Z",
+      "terminal": "t3bh",
+      "sessionId": "19fbb7e7-34a4-4e76-8712-af394ffd771f",
+      "token": "0123456789abcdef0123456789abcdef",
+      "scheduled": "15:56"
+    },
+    "routineRetrySameOccurrence": {
+      "v": 1,
+      "id": "rem--proj--d4e5f6",
+      "occurrence": "2026-12-26T16:15:00Z",
+      "terminal": "t3bh",
+      "sessionId": "19fbb7e7-34a4-4e76-8712-af394ffd771f",
+      "token": "fedcba9876543210fedcba9876543210",
+      "scheduled": "16:15"
+    },
+    "afterValid": {
+      "v": 1,
+      "id": "rem--proj--112233",
+      "occurrence": "after:2026-12-26T16:20:00Z-a1b2c3",
+      "terminal": "t3bh",
+      "sessionId": "19fbb7e7-34a4-4e76-8712-af394ffd771f",
+      "token": "abcdef0123456789abcdef0123456789",
+      "scheduled": "16:20"
+    },
+    "invalidEmptySession": {
+      "v": 1,
+      "id": "rem--proj--a1b2c3",
+      "occurrence": "2026-12-26T15:56:00Z",
+      "terminal": "t3bh",
+      "sessionId": "",
+      "token": "0123456789abcdef0123456789abcdef",
+      "scheduled": "15:56"
+    },
+    "invalidWrongToken": {
+      "v": 1,
+      "id": "rem--proj--a1b2c3",
+      "occurrence": "2026-12-26T15:56:00Z",
+      "terminal": "t3bh",
+      "sessionId": "19fbb7e7-34a4-4e76-8712-af394ffd771f",
+      "token": "00000000000000000000000000000000",
+      "scheduled": "15:56"
+    }
+  },
+  "responses": {
+    "acceptedImmediate": {
+      "frame": {
+        "v": 1,
+        "ok": true,
+        "mode": "immediate"
+      },
+      "nexusExitCode": 0
+    },
+    "acceptedDuplicate": {
+      "frame": {
+        "v": 1,
+        "ok": true,
+        "mode": "duplicate"
+      },
+      "nexusExitCode": 0
+    },
+    "deferredBusy": {
+      "frame": {
+        "v": 1,
+        "ok": false,
+        "code": "deferred",
+        "reason": "busy"
+      },
+      "nexusExitCode": 75
+    },
+    "deferredError": {
+      "frame": {
+        "v": 1,
+        "ok": false,
+        "code": "deferred",
+        "reason": "error"
+      },
+      "nexusExitCode": 75
+    },
+    "deferredHumanDraft": {
+      "frame": {
+        "v": 1,
+        "ok": false,
+        "code": "deferred",
+        "reason": "human_draft"
+      },
+      "nexusExitCode": 75
+    },
+    "deferredBlocked": {
+      "frame": {
+        "v": 1,
+        "ok": false,
+        "code": "deferred",
+        "reason": "blocked"
+      },
+      "nexusExitCode": 75
+    },
+    "wrongSession": {
+      "frame": {
+        "v": 1,
+        "ok": false,
+        "code": "wrong_session",
+        "reason": "another session is active"
+      },
+      "nexusExitCode": 75
+    },
+    "rejected": {
+      "frame": {
+        "v": 1,
+        "ok": false,
+        "code": "rejected",
+        "reason": "not authorized"
+      },
+      "nexusExitCode": 75
+    }
+  },
+  "expectedFormattedPayload": "[clockwork-reminder id=rem--proj--a1b2c3 scheduled=15:56] Check PR 42 CI status"
+}

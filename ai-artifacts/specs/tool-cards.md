@@ -31,6 +31,7 @@ Unknown tools retain `next()` unchanged, including in chill mode. Pi-managed ima
 Some extensions inject chat items that are not tool calls. Each gets a tidy card too.
 
 - Herdr `<hc from="…">` messages: `tidy/index.ts` rewrites the interactive `input` into a `herdr-chat-incoming` custom message, drawn with `herdrChatIncomingSpec`.
+- Scheduled reminders: `nexus-remind` sends a `nexus-reminder` custom message, drawn with `nexusReminderSpec`. See [safe reminder delivery](2026-12-26-nexus-remind.md).
 - TalkTo notices: the talkto-plugin submits them with `pi.sendUserMessage(text)` (`source: "extension"`). They are **not** rewritten. The plugin confirms delivery by waiting for a `message_start` user message with exactly that text, and `talkto-chats.ts` (herdr-chats) observes the same `input` and `message_start` events. A rewrite to a custom message would make the plugin resend the notice. Instead `tidy/talkto-notice-view.ts` wraps `UserMessageComponent.prototype.rebuild` and draws a TalkTo notice with `talktoNoticeSpec` (`cards/specs/talkto-notice.ts`). The stored entry, model context and observers keep the original text. Ctrl+O expands it via a `setExpanded` added to the prototype.
 
 The parser follows the plugin's `core/notice.ts`. `tests/tool-presentation/tidy/talkto-notice-fixtures.ts` is generated from that file; regenerate it when the plugin changes its wording. A notice the parser cannot read still renders as plain Markdown.

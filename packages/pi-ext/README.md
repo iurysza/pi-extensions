@@ -44,6 +44,7 @@ Omit a resource type to load all of it. Use an empty array to load none.
 | [Tool Presentation](extensions/tool-presentation) | Tidy compact cards for built-in and extension tools, with lazy highlighted edit/write details and `/chill` mode. |
 | [Permissions](extensions/permissions) | Switchable `yolo`, `safe`, and `read-only` command policies. |
 | [Session Query](extensions/session-query) | Ask focused questions about previous Pi session files. |
+| [Nexus Remind](extensions/nexus-remind) | Receives scheduled `nexus remind` reminders over a private per-session socket, only while Pi is idle. |
 | [Session Store](extensions/session-store) | Search indexed session history with `/search`. |
 | [Session Snap](extensions/session-snap) | Review, archive, restore, and remove old sessions. |
 | [Handoff](extensions/handoff) | Transfer compacted context to a fresh Pi session. |

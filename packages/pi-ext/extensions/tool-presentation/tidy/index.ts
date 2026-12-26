@@ -92,6 +92,8 @@ import { readToolTiming, ToolTimeline } from "./timeline.js";
 import { buildToolBlock, cardParts, ExpandedCard, WidthAwareLines, TimelineTool, colorizeDiff } from "./cards/card.js";
 import { builtinSpec } from "./cards/specs/builtins.js";
 import { HERDR_INCOMING_MSG_TYPE, herdrChatIncomingSpec, parseIncomingHc } from "./cards/specs/herdr.js";
+import { nexusReminderSpec } from "./cards/specs/nexus-reminder.js";
+import { NEXUS_REMINDER_MSG_TYPE } from "../../shared/nexus-reminder.js";
 import { cardRenderers, cardRuntime, specForTool } from "./cards/index.js";
 import { ChillState, chillRenderers, hasText } from "./chill.js";
 import { registerMessageCards } from "./message-cards.js";
@@ -552,17 +554,17 @@ export function createTidyExtension(dependencies: TidyExtensionDependencies = {}
 			elapsedTimerByCallId.clear();
 		});
 		pi.registerMessageRenderer(DIFF_MSG_TYPE, (message: any) => new WidthAwareLines(message.details?.rows ?? String(message.content ?? "").split("\n")));
-		pi.registerMessageRenderer(HERDR_INCOMING_MSG_TYPE, (message: any, { expanded }: { expanded: boolean }, theme: Theme) => {
-			const details = message.details ?? parseIncomingHc(typeof message.content === "string" ? message.content : "") ?? {};
+		const incomingCard = (spec: typeof herdrChatIncomingSpec, args: any, expanded: boolean, theme: Theme) => {
 			const bg = (text: string) => theme.bg("userMessageBg", text);
-			const parts = () => cardParts(
-				{ spec: herdrChatIncomingSpec, args: details, result: {} },
-				{ mode: tidyMode, icons: tidyIcons, expanded, isPartial: false },
-			);
+			const parts = () => cardParts({ spec, args, result: {} }, { mode: tidyMode, icons: tidyIcons, expanded, isPartial: false });
 			return expanded
 				? new ExpandedCard(parts, bg, () => expandedMaxLines)
 				: new WidthAwareLines(() => { const { head, body, tail } = parts(); return [...head, ...body, ...tail]; }, bg);
-		});
+		};
+		pi.registerMessageRenderer(HERDR_INCOMING_MSG_TYPE, (message: any, { expanded }: { expanded: boolean }, theme: Theme) =>
+			incomingCard(herdrChatIncomingSpec, message.details ?? parseIncomingHc(typeof message.content === "string" ? message.content : "") ?? {}, expanded, theme));
+		pi.registerMessageRenderer(NEXUS_REMINDER_MSG_TYPE, (message: any, { expanded }: { expanded: boolean }, theme: Theme) =>
+			incomingCard(nexusReminderSpec, message.details ?? { message: String(message.content ?? "") }, expanded, theme));
 		pi.registerMessageRenderer(PLANNOTATOR_INCOMING_MSG_TYPE, (message: any, { expanded }: { expanded: boolean }, theme: Theme) => {
 			const model = message.details?.kind ? message.details : parsePlannotatorIncoming(typeof message.content === "string" ? message.content : "");
 			const bg = (text: string) => theme.bg("userMessageBg", text);
