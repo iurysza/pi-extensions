@@ -10,7 +10,7 @@ export function projectSlug(cwd: string, home: string = os.homedir()): string | 
 	return rel;
 }
 
-/** Replace this Lead via `proj`; `proj` guards and self-detaches, so errors return synchronously. */
+/** Replace this Lead via `nexus`; `nexus` guards and self-detaches, so errors return synchronously. */
 export async function reloadLead(
 	pi: Pick<ExtensionAPI, "exec">,
 	ctx: Pick<ExtensionContext, "cwd" | "ui">,
@@ -21,7 +21,7 @@ export async function reloadLead(
 		ctx.ui.notify("Not a project Lead", "warning");
 		return;
 	}
-	const res = await pi.exec("proj", ["lead", slug, "--reload", "--focus"]);
+	const res = await pi.exec("nexus", ["lead", slug, "--reload", "--focus"]);
 	if (res.code !== 0) {
 		ctx.ui.notify((res.stderr || res.stdout).trim() || "Reload lead failed", "error");
 	}

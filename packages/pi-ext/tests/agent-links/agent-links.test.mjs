@@ -125,7 +125,7 @@ describe("markdown rendering", () => {
 	});
 
 	it("skips code blocks, links and code spans that are more than one address", () => {
-		for (const t of ["`hc send t22n hi`", "`proj close agent-infra t22n`", "`src/t22n`", "`herdr-t3`", "`t22n-x`", "`t99`", "`t1zw`"]) {
+		for (const t of ["`hc send t22n hi`", "`nexus close agent-infra t22n`", "`src/t22n`", "`herdr-t3`", "`t22n-x`", "`t99`", "`t1zw`"]) {
 			assert.doesNotMatch(render(t), /Lead|·/, t);
 		}
 		assert.match(render("```\nt22n\n```"), /^```\nt22n\n```$|t22n/);
@@ -235,7 +235,7 @@ describe("code spans", () => {
 			setLabels(LIVE);
 			try { return new Markdown(t, 0, 0, theme).render(200)[0]; } finally { setLabels(LABELS); }
 		};
-		for (const t of ["`hc send t28c hi`", "`proj close agent-infra t2fy`", "`foo/t28c`", "`herdr-t3`", "`t2bx`", "`t9zz`", "`t28c t29j`"]) {
+		for (const t of ["`hc send t28c hi`", "`nexus close agent-infra t2fy`", "`foo/t28c`", "`herdr-t3`", "`t2bx`", "`t9zz`", "`t28c t29j`"]) {
 			const code = t.slice(1, -1);
 			assert.equal(raw(t).trimEnd(), `\x1b[33m${code}\x1b[39m`, t);
 		}

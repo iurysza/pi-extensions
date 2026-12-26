@@ -339,7 +339,7 @@ export function buildEntries(
 		},
 	});
 
-	// ── Reload lead (proj lead <slug> --reload) ─────────────────────────
+	// ── Reload lead (nexus lead <slug> --reload) ─────────────────────────
 	entries.push(reloadLeadEntry(pi));
 
 	// ── Review / Annotate ───────────────────────────────────────────────

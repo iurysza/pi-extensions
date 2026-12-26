@@ -18,7 +18,7 @@
 
 The **human readable name** of an agent is what the Herdr sidebar shows for it (herdr inbox `shared/name.js`), for example "Agent Infra Lead" for a Lead whose tab is `👑 Agent Infra Lead`. `buildLabelMap` follows that rule as far as `hc` data allows:
 
-1. A sub-agent (has `parent`): proj's `project.title` label, else its `name` label. Sub-agents never take their tab's name.
+1. A sub-agent (has `parent`): nexus's `project.title` label, else its `name` label. Sub-agents never take their tab's name.
 2. A top-level terminal: its `name` label, else the tab part of `where` with leading emoji removed. The tab name goes to the only unnamed top-level terminal in that tab. If the tab holds one agent beside shells, the agent gets it. If several agents share the tab, the oldest one (`created_ms`) gets it, as in the sidebar.
 3. Otherwise no name. This also applies when the name is a number, the address itself, or a program or shell name (`pi`, `zsh`, `env`).
 

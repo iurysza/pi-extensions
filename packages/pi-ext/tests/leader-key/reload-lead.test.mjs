@@ -23,21 +23,21 @@ test("slug resolves only for a direct ~/.projects/<slug> cwd", () => {
 	assert.equal(projectSlug(`${HOME}/.projects-old/x`, HOME), undefined);
 });
 
-test("non-project cwd notifies and never runs proj", async () => {
+test("non-project cwd notifies and never runs nexus", async () => {
 	const h = harness(`${HOME}/dev/worktrees/pi-extensions/main`);
 	await reloadLead(h.pi, h.ctx, HOME);
 	assert.deepEqual(h.calls, []);
 	assert.deepEqual(h.notices, [{ message: "Not a project Lead", level: "warning" }]);
 });
 
-test("project Lead runs proj lead <slug> --reload --focus", async () => {
+test("project Lead runs nexus lead <slug> --reload --focus", async () => {
 	const h = harness(`${HOME}/.projects/agent-infra`);
 	await reloadLead(h.pi, h.ctx, HOME);
-	assert.deepEqual(h.calls, [["proj", ["lead", "agent-infra", "--reload", "--focus"]]]);
+	assert.deepEqual(h.calls, [["nexus", ["lead", "agent-infra", "--reload", "--focus"]]]);
 	assert.deepEqual(h.notices, []);
 });
 
-test("non-zero exit surfaces proj's message as an error", async () => {
+test("non-zero exit surfaces nexus's message as an error", async () => {
 	const h = harness(`${HOME}/.projects/agent-infra`, { code: 1, stdout: "", stderr: "  lead is working\n" });
 	await reloadLead(h.pi, h.ctx, HOME);
 	assert.deepEqual(h.notices, [{ message: "lead is working", level: "error" }]);

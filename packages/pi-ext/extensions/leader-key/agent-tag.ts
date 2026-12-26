@@ -37,7 +37,7 @@ export type HerdrAgent = {
 	readonly address: string;
 	/** Herdr space: `where` left of " / ". */
 	readonly space: string;
-	/** proj project slug. */
+	/** nexus project slug. */
 	readonly project: string;
 	/** Herdr tab: `where` right of " / ". */
 	readonly tab: string;

@@ -73,7 +73,7 @@ function unnamedByTab(live: HcTerminal[]): Map<string, HcTerminal[]> {
 
 /**
  * Addresses whose human readable name needs `hc get` labels to match the Herdr sidebar: sub-agents
- * (proj's `project.title` label names them) and agents sharing an unnamed-pane tab (the oldest one
+ * (nexus's `project.title` label names them) and agents sharing an unnamed-pane tab (the oldest one
  * owns the tab name). Usually a handful, so the refresher can fetch them without a call per terminal.
  */
 export function needsDetail(json: unknown): string[] {
@@ -89,7 +89,7 @@ export function needsDetail(json: unknown): string[] {
 /**
  * Builds the address -> human readable name map from `hc ls --json` output, following the Herdr
  * sidebar rule (herdr inbox `shared/name.js`) as far as `hc` data allows:
- * - a sub-agent: proj's `project.title` label (from `details`), else its name label; never its tab's name
+ * - a sub-agent: nexus's `project.title` label (from `details`), else its name label; never its tab's name
  * - a top-level terminal: its name label, else the tab part of `where` when it is the only unnamed
  *   top-level terminal in that tab, or, with `details`, the oldest agent among several (it owns the tab name)
  * `details` is optional: without it (hc get failed or not run yet) the map is what `hc ls` alone gives.
