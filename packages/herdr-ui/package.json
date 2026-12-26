@@ -8,15 +8,18 @@
       "types": "./index.d.mts",
       "default": "./index.mjs"
     },
-    "./bundle": "./bundle.mjs"
+    "./bundle": "./bundle.mjs",
+    "./herdr-ctl": "./herdr-ctl.mjs"
   },
   "bin": {
-    "herdr-ui": "./cli.mjs"
+    "herdr-ui": "./cli.mjs",
+    "herdr-ctl": "./herdr-ctl.mjs"
   },
   "files": [
     "index.mjs",
     "index.d.mts",
     "cli.mjs",
+    "herdr-ctl.mjs",
     "bundle.mjs",
     "README.md",
     "LICENSE"

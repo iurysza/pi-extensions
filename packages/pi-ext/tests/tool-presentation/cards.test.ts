@@ -238,3 +238,11 @@ test("plannotator cards differ from plan mode and subagent cards share one icon"
   const icons = ["Agent", "SubagentWorkflow", "get_subagent_result", "steer_subagent", "answer_subagent"].map((n) => cardSpecs[n].icon);
   assert.equal(new Set(icons).size, 1);
 });
+test("herdr_ui cards count a snapshot and show what an act did", () => {
+  const s = cardSpecs.herdr_ui, text = (t: string) => ({ content: [{ type: "text", text: t }] });
+  assert.equal(s.summary(text("<ui-data>\ninbox | 1 of 2 listed\n@e1 checkbox [ ] Leads only\n- row A = idle\n</ui-data>"), { verb: "snap" }), "2 elements · 1 of 2 listed");
+  assert.equal(s.summary(text("<ui-data>\n@e2 [x] Leads only\n</ui-data>"), { verb: "act", target: "@e1" }), "@e2 [x] Leads only");
+  assert.equal(s.target({ verb: "act", target: "@e1", value: "on" }), "@e1 on");
+  const gone = text("error stale_ref: gone\nremedy: herdr-ctl snap inbox");
+  assert.equal(s.failed!(gone), true); assert.equal(s.errorSummary!(gone, {}), "error stale_ref: gone");
+});

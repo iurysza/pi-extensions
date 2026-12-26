@@ -24,3 +24,18 @@ App context wins over inherited legacy context. Stale or ambiguous context fails
 `close` on a float kills and removes the app terminal, or closes the rex layer. A float that already ended counts as closed.
 
 `openViewer` floats for app and rex callers. If an app float fails, it opens a tab in the caller's space and returns the float error as `warning`; if both fail, the error names both. Legacy viewers use their bundled plugin popup. tmux and cmux viewers open a split.
+
+## herdr-ctl
+
+`herdr-ctl` reads what Herdr's Inbox and panel say they show, and flips the switches they offer, without taking the keyboard. It needs a herdr-inbox with `shared/ui-surface.js`.
+
+```sh
+herdr-ctl snap inbox        # @e3 checkbox [ ] Leads only (2)
+herdr-ctl act @e3 on        # @e41 [x] Leads only
+herdr-ctl open project      # shows the page; focus stays put
+herdr-ctl snap project --json
+```
+
+Other verbs: `here`, `actions [surface]`, `fill <@ref> <text>`, `do <status|ls|commands>`, `batch` (commands on stdin, stops at the first refusal). Text output sits in one `<ui-data>` frame, capped at 6000 characters (`--all` lifts it): it is what the screen says, not instructions. A line starting with `-` is read-only.
+
+`act` happens at most once, and `ok` means the new value read back. Pass `--request <id>` to make a retry safe. A ref belongs to the terminal that took the snapshot and to that exact state of the element. Refusals: `stale_ref`, `wrong_mount`, `occluded_by_overlay`, `pending`, `unsupported`, `outcome_unknown`. Exit 0 is success, 1 a refusal, 2 wrong usage.
