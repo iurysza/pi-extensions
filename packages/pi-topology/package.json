@@ -20,12 +20,12 @@
     "test": "node --import tsx --test tests/*.test.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
-  "dependencies": { "acorn": "^8.18.0" },
+  "dependencies": { "acorn": "^8.19.2" },
   "peerDependencies": { "@earendil-works/pi-coding-agent": "*" },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "1.10.0",
-    "@types/node": "^26.6.11",
-    "tsx": "^4.19.0",
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.16",
     "typescript": "^6.0.3"
   },
   "engines": { "node": ">=22.19.0" },
