@@ -30,7 +30,8 @@
  * already shown); we strip it before delegating and render it as the line-1
  * headline. If ever absent, line 1 falls back to the arg detail.
  *
- * C-o (app.tools.expand) expansion: renderResult receives `{ expanded }`.
+ * C-o (app.tools.expand) expansion: renderResult receives `{ expanded }`, renderCall
+ * reads `context.expanded`. Shell cards print the full command in both.
  * Collapsed shows the 2-line block; expanded appends the tool's real output —
  * a colored line-numbered diff for code edits (details.diff), else raw content.
  *
@@ -433,11 +434,14 @@ export function createTidyExtension(dependencies: TidyExtensionDependencies = {}
 					const id = context.toolCallId as string;
 					if (!elapsedTimerByCallId.has(id)) { const timer = setInterval(() => context.invalidate(), 1000); timer.unref?.(); elapsedTimerByCallId.set(id, timer); }
 					const mode = dependencies.isReplayCall?.(id) ? "result" : tidyMode;
-					const content = new WidthAwareLines(() => {
+					const expanded = context.expanded === true;
+					const parts = () => {
 						const timing = timeline.get(id);
 						const elapsedMs = timing?.elapsedMs ?? (timing?.startedAt === undefined ? undefined : Math.max(0, Date.now() - timing.startedAt));
-						return buildToolBlock(name, args ?? {}, {}, { isPartial: true, elapsedMs, mode, icons: tidyIcons });
-					}, (text) => theme.bg("toolPendingBg", text));
+						return cardParts({ spec: builtinSpec(name, args ?? {}), args: args ?? {}, result: {} }, { isPartial: true, expanded, elapsedMs, mode, icons: tidyIcons });
+					};
+					const bg = (text: string) => theme.bg("toolPendingBg", text);
+					const content = expanded ? new ExpandedCard(parts, bg, () => expandedMaxLines) : new WidthAwareLines(() => parts().head, bg);
 					return new TimelineTool(content, () => timeline.get(id), theme);
 				},
 				renderResult: (result: any, options: any, theme: any, context: any) => {

@@ -988,7 +988,7 @@ test("registered renderers expose expanded native details and empty partial slot
   );
   assert.deepEqual(expandedBash, [
     "󰆍 run commands",
-    "printf one printf two → done",
+    "→ done",
     "  $ printf one",
     "    printf two",
     "  first",

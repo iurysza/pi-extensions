@@ -1,6 +1,6 @@
 import { CYAN, MAGENTA } from "../../render.js";
 import { agentLabel, agentName } from "../../../../shared/agent-names.js";
-import { basename, firstLine, joinFacts, oneLine, rawExpanded, resultText, type CardArgs, type CardResult, type CardSpec } from "../spec.js";
+import { basename, firstLine, joinFacts, oneLine, rawExpanded, resultText, shellCommand, type CardArgs, type CardResult, type CardSpec } from "../spec.js";
 
 export const HERDR_INCOMING_MSG_TYPE = "herdr-chat-incoming";
 
@@ -274,6 +274,7 @@ export function hcToolSpec(args?: CardArgs): CardSpec | undefined {
         return joinFacts("sent", p.wait ? "waited" : "", p.force ? "forced" : "");
       },
       link: (_r, a) => ({ label: "Open ↗", url: chatThreadUrl(resolveSend(a).target) }),
+      expandedWhileRunning: true,
       expanded: (r, a) => {
         const text = resolveSend(a).text;
         const body = text ? text.split("\n") : [];
@@ -303,6 +304,7 @@ export function hcToolSpec(args?: CardArgs): CardSpec | undefined {
       running: () => "attaching",
       summary: (r) => (r.isError ? firstLine(r) || "failed" : "attached"),
       link: (_r, a) => ({ label: "Open ↗", url: chatThreadUrl(resolvePut(a).target) }),
+      expandedWhileRunning: true,
       expanded: (r, a) => {
         const file = resolvePut(a).filePath;
         const out = rawExpanded(r).filter((line) => line.trim() !== "");
@@ -342,6 +344,7 @@ export function hcToolSpec(args?: CardArgs): CardSpec | undefined {
       if (genericCmd.sub === "read") return `${lines.length} ${lines.length === 1 ? "line" : "lines"}`;
       return oneLine(lines[0]) || "done";
     },
+    command: shellCommand,
     expanded: rawExpanded,
     errorSummary: (r) => oneLine(firstLine(r)) || "failed",
   };

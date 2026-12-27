@@ -5,6 +5,7 @@ import { BOLD, CYAN, DIM, GREEN, MAGENTA, RED, RESET, grepResultCounts, nonEmpty
 import { stripReasoning } from "../tool-composition.js";
 import { builtinSpec } from "./specs/builtins.js";
 import { errorText, oneLine as singleLine, type CardArgs, type CardResult, type CardSpec } from "./spec.js";
+import { layoutCommand } from "./command.js";
 import { timeDivider, type ToolTiming } from "../timeline.js";
 /** Hanging indent for expanded output only. Compact pills stay flush left. */
 const INDENT = "  ";
@@ -75,8 +76,8 @@ function paint(row: string, max: number, background?: (text: string) => string):
 	return padded.split(RESET).map((segment) => background(`${segment}${RESET}`)).join("");
 }
 
-/** Card lines by layout: head and tail rows fit one row each; body lines wrap and are capped. */
-export interface CardParts { head: string[]; body: string[]; tail: string[] }
+/** Card lines by layout: head and tail rows fit one row each; the command wraps in full; body lines wrap and are capped. */
+export interface CardParts { head: string[]; command?: string; body: string[]; tail: string[] }
 
 /** Wrap one body line, keeping the hanging indent on continuation rows. */
 function wrapBodyLine(line: string, max: number): string[] {
@@ -123,13 +124,15 @@ export class ExpandedCard {
 	invalidate(): void { this.key = ""; }
 	render(width: number): string[] {
 		const max = Math.max(1, width);
-		const { head, body, tail } = this.source();
+		const { head, command, body, tail } = this.source();
 		const limit = this.maxLines();
-		const key = [max, limit, head.join("\n"), body.join("\n"), tail.join("\n")].join("\0");
+		const key = [max, limit, head.join("\n"), command ?? "", body.join("\n"), tail.join("\n")].join("\0");
 		if (key === this.key) return this.rows;
 		this.key = key;
 		this.rows = [
 			...head.map((line) => fitToolLine(line, max)),
+			// The line limit is for output. The command is never cut.
+			...(command === undefined ? [] : layoutCommand(command, max)),
 			...layoutBody(body, max, limit),
 			...tail.map((line) => fitToolLine(line, max)),
 		].map((row) => paint(row, max, this.background));
@@ -277,22 +280,13 @@ export function colorizeDiff(diff: string): string[] {
 
 /**
  * Build the expanded (C-o) continuation lines for a settled tool result:
- *   - bash: the full multi-line command input, then its output
+ *   - bash: its output; the command is laid out separately, see `CardParts.command`
  *   - edit/write: the colored line-numbered diff when present
  *   - otherwise: the raw result text
  * Each line is prefixed with the hanging INDENT.
  */
 export function expandedLines(name: string, args: Record<string, unknown>, result: any): string[] {
 	const out: string[] = [];
-
-	// bash: show the full command (collapsed line 2 is truncated to one line).
-	if (name === "bash" && typeof args.command === "string") {
-		const cmdLines = args.command.replace(/\s+$/, "").split("\n");
-		cmdLines.forEach((cl, i) => {
-			const prefix = i === 0 ? `${CYAN}$ ${RESET}` : `${DIM}  ${RESET}`;
-			out.push(`${INDENT}${prefix}${CYAN}${cl}${RESET}`);
-		});
-	}
 
 	// Whole-file writes do not provide a useful diff. Show the actual written
 	// content instead of repeating the generic "Successfully wrote..." result.
@@ -342,11 +336,11 @@ export interface CardOptions { isError?: boolean; isPartial?: boolean; expanded?
 
 /** All layouts share the same two-line shape and width fitting. Expanded output is not capped here. */
 export function renderCard(model: CardModel, opts: CardOptions = {}): string[] {
-	const { head, body, tail } = cardParts(model, opts);
-	return [...head, ...body, ...tail];
+	const { head, command, body, tail } = cardParts(model, opts);
+	return [...head, ...(command === undefined ? [] : layoutCommand(command)), ...body, ...tail];
 }
 
-/** The card split into its summary rows, expanded body and trailing notes. */
+/** The card split into its summary rows, full command, expanded body and trailing notes. */
 export function cardParts({ spec, args = {}, result = {} }: CardModel, opts: CardOptions = {}): CardParts {
 	const { isError: piError = false, isPartial = false, expanded = false, elapsedMs, mode = "default", icons = true } = opts;
 	const isError = piError || result?.isError === true || spec.failed?.(result) === true;
@@ -377,7 +371,11 @@ export function cardParts({ spec, args = {}, result = {} }: CardModel, opts: Car
 	else if (!hideGroup) visible = `${icons ? `${icon} ` : ""}${BOLD}${spec.label}`;
 	const toolLabel = visible ? `${color}${visible}${RESET}` : "";
 	const headline = oneLine(reasoning || spec.headline(rest) || spec.target(rest, result));
-	const detail = singleLine(spec.target(rest, result));
+	// Expanded shell cards print the whole command below, running or finished.
+	const command = expanded ? spec.command?.(rest)?.trimEnd() || undefined : undefined;
+	// A built-in's target is that same command, so drop the clipped copy.
+	const replacesTarget = command !== undefined && spec.legacy === true;
+	const detail = replacesTarget ? "" : singleLine(spec.target(rest, result));
 	// Keep the target on failures too; width fitting preserves the useful error
 	// tail while the command/path answers what actually failed.
 	// No target: new cards show the summary alone rather than a dangling arrow.
@@ -388,7 +386,9 @@ export function cardParts({ spec, args = {}, result = {} }: CardModel, opts: Car
 		: `${DIM}${detail}${RESET} ${DIM}→${RESET} ${summary}`;
 	const lead = (text: string) => toolLabel ? `${toolLabel} ${text}` : text;
 	let lines: string[];
-	if (mode === "reasoning") {
+	if (replacesTarget && !reasoning) {
+		lines = [`${runningPrefix}${lead(line2)}`];
+	} else if (mode === "reasoning") {
 		lines = [`${runningPrefix}${lead(`${headline} ${DIM}→${RESET} ${summary}`)}`];
 	} else if (mode === "result") {
 		const resultDetail = !detail ? "" : ` ${DIM}${detail}${RESET}`;
@@ -402,7 +402,7 @@ export function cardParts({ spec, args = {}, result = {} }: CardModel, opts: Car
 	}
 	const body: string[] = [];
 	const tail: string[] = [];
-	if (expanded && !isPartial) {
+	if (expanded && (!isPartial || spec.expandedWhileRunning)) {
 		if (spec.legacy) body.push(...expandedLines(spec.label, rest, result));
 		else {
 			const output = isError && !spec.errorSummary && (piError || result.isError || result.details?.error) ? errorText(result).split("\n") : spec.expanded?.(result, rest) ?? [];
@@ -410,5 +410,5 @@ export function cardParts({ spec, args = {}, result = {} }: CardModel, opts: Car
 			if (result.details?.fullOutputPath) tail.push(`${INDENT}${DIM}full output: ${result.details.fullOutputPath}${RESET}`);
 		}
 	}
-	return { head: lines, body, tail };
+	return { head: lines, command, body, tail };
 }

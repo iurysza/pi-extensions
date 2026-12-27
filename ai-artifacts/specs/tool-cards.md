@@ -14,6 +14,12 @@ Cards use the existing tidy mode, icon preference, and pending, success, and err
 
 Expanded cards use the spec body when provided. Questions, plan review, Agent progress, and image results retain the renderers returned by `next()`. Their state and `lastComponent` values remain separate from the card wrapper. Without native renderers, expanded views use the raw result. Codemode keeps its script and nested calls in the expanded body.
 
+### Expanded shell commands
+
+A spec with `command(args)` prints that command in full when expanded, both while the call runs (`renderCall` with `context.expanded`) and when it has finished (`renderResult`). Builtin `bash` uses it, so replayed agy `run_command` and Cursor shell calls do too. So do `hc` commands other than `send` and `put`. Those two show their message or file instead, also while running (`expandedWhileRunning`).
+
+`cards/command.ts` does the layout. The command's own newlines stay. A line that fits is untouched. A longer line breaks after top-level `&&`, `||`, `|` and `;`, then wraps with a hanging indent. Pipe continuations are indented. Quotes, substitutions, comments and heredoc bodies are never split at operators. The `/tidy lines` limit applies to output only, never to the command. Expanded `bash` cards drop the clipped one-line copy of the command. Collapsed cards are unchanged.
+
 The shared `cardRuntime` observes tool calls and results, restores recorded timing, and stops timers on results, turn end, session navigation, and shutdown. Nested calls and synthetic Cursor replay do not start visible clock entries. Missing historical timing stays missing. The resolver never executes tools or changes arguments, schemas, `content`, or `details`. Existing builtin execution hooks still persist tidy timing as before.
 
 ## Chill mode

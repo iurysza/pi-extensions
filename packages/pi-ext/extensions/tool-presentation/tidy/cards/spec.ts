@@ -16,6 +16,10 @@ export interface CardSpec {
   errorSummary?(result: CardResult, args: CardArgs): string;
   running?(partial: CardResult, args: CardArgs): string;
   expanded?(result: CardResult, args: CardArgs): string[];
+  /** Shell cards: the command to print in full when expanded, both while running and when finished. */
+  command?(args: CardArgs): string | undefined;
+  /** Also show `expanded` while the call runs. It then receives an empty or partial result. */
+  expandedWhileRunning?: boolean;
   /** Built-ins retain their historical formatting during extraction. */
   legacy?: boolean;
 }
@@ -26,6 +30,7 @@ export function resultText(result: CardResult): string {
   return result?.output ?? result?.error ?? result?.message ?? "";
 }
 export const oneLine = (value: unknown): string => String(value ?? "").replace(/\s+/g, " ").trim();
+export const shellCommand = (a: CardArgs): string | undefined => typeof a.command === "string" ? a.command : undefined;
 export const firstLine = (result: CardResult): string => resultText(result).trim().split("\n")[0] ?? "";
 export const shortUrl = (value: unknown): string => oneLine(value).replace(/^https?:\/\/(www\.)?/, "");
 export const basename = (value: unknown): string => oneLine(value).split(/[\\/]/).pop() ?? "";
