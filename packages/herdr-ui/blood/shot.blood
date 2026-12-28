@@ -1,0 +1,364 @@
+/// `herdr-ctl shot`: one region of a demo Herdr window as a small JPEG.
+/// `herdr-app shot` can only write the whole window, so that file lives in a private folder and is gone before this returns.
+/// A region is cropped only where the pixels show the divider lines the layout predicts. macOS only: `sips` encodes.
+namespace ctl.shot
+
+priv const USAGE: str = "herdr-ctl shot <panel|window|sidebar|work|overlay> [--out <file>] [--scale 768|1024|1280] [--quality 72] [--if-changed] [--with-snap] [--allow-dev-capture] [--json]"
+priv const KEEP_MS: i64 = 3600000
+priv const ORPHAN_MS: i64 = 60000
+
+/// What the last shot is compared with.
+priv enum Against { Nothing, Last, Hash { hash: str } }
+
+priv struct Want {
+    area: str = ""
+    out: str = ""
+    scale: Option<f64> = .None
+    quality: Option<f64> = .None
+    against: Against = .Nothing
+    snap: bool = false
+    /// Pi's bridge asked: it also needs the hash, and the snapshot in words.
+    bridge: bool = false
+    /// A person's word that the live window may be captured whole.
+    live_too: bool = false
+}
+
+priv struct Shot {
+    path: Option<str> = .None
+    width: u64 = 0
+    height: u64 = 0
+    bytes: u64 = 0
+    moved: bool = false
+    unchanged: bool = false
+    hash: str = ""
+    snap: Option<ctl.surface.Snapshot> = .None
+}
+
+priv fn no(code: str, message: str) -> ctl.Refused { ctl.Refused { code: code.clone(), message: message.clone() } }
+
+priv fn parse(argv: [str]) -> Want fails { ctl.Refused } {
+    let o = Want {}
+    let rest: Vec<str> = []
+    let i: u64 = 0
+    while (i < argv.len) {
+        let a = argv[i].clone()
+        i += 1
+        match a {
+            "--json" => ()
+            "--if-changed" => if o.against is .Nothing { o.against = .Last }
+            "--with-snap" => o.snap = true
+            "--allow-dev-capture" => o.live_too = true
+            "--out" | "--scale" | "--quality" | "--bridge" => {
+                if i >= argv.len || argv[i].starts_with("--") { fail no("invalid_request", "$a needs a value") }
+                let v = argv[i].clone()
+                i += 1
+                match a {
+                    "--out" => o.out = v
+                    "--scale" => o.scale = .Some(ctl.text.number(v) ?? std.f64.NAN)
+                    "--quality" => o.quality = .Some(ctl.text.number(v) ?? std.f64.NAN)
+                    _ => {
+                        o.bridge = true
+                        o.against = if v == "none" { .Nothing } else { .Hash { hash: v } }
+                    }
+                }
+            }
+            _ => {
+                if a.starts_with("--") { fail no("invalid_request", "no flag called $a") }
+                rest.push(a)
+            }
+        }
+    }
+    let from: u64 = if !rest.is_empty() && rest[0] == "shot" { 1 } else { 0 }
+    if rest.len() != from + 1 { fail no("invalid_request", USAGE) }
+    o.area = rest[from].clone()
+    o
+}
+
+// ---- Privacy ----
+
+priv fn real(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => ctl.folder.absolute(path) } }
+
+/// The same folder by its number too, so a differently cased name can't hide it.
+priv fn same(a: str, b: str) -> bool needs { std.sys.Fs } {
+    if a == b { return true }
+    let x = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(a)) catch { std.sys.IoError { .. } => return false }
+    let y = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(b)) catch { std.sys.IoError { .. } => return false }
+    x.dev == y.dev && x.inode == y.inode
+}
+
+/// Whether this is the person's own profile, however it is reached. The account's home counts too, so a changed `$HOME` can't hide it.
+pub fn is_live(app_home: str, homes: [str]) -> bool needs { std.sys.Fs } {
+    let folder = real(app_home)
+    let socket = std.path.parent(real(std.path.join(app_home, "herdr-app.sock"))) catch { std.NotFound => folder.clone() }
+    for h in homes {
+        let live = real(std.path.join(h, ".config/herdr-app"))
+        if same(live, folder) || same(live, socket) { return true }
+    }
+    false
+}
+
+priv fn shots_folder() -> str needs { ctl.World } fails { ctl.Refused } {
+    let dir = ctl.folder.private("herdr-shots")?
+    for name in ctl.folder.names(dir) {
+        // A killed run can't clean up after itself, so the next one does.
+        let path = "$dir/$name"
+        if ctl.folder.age_ms(path) > (if name.starts_with("raw-") { ORPHAN_MS } else { KEEP_MS }) { ctl.folder.remove(path) }
+    }
+    dir
+}
+
+// ---- Capture ----
+
+/// Runs a program that has to succeed.
+priv fn must(mut h: ctl.app.Host, program: str, args: [str]) needs { ctl.World } fails { ctl.Refused } {
+    let r = ctl.app.run(mut h, program, args)?
+    if !r.ok { fail no("capture_failed", why(program, args[0], r)) }
+}
+
+priv fn why(program: str, first: str, r: ctl.app.Reply) -> str {
+    if r.err.starts_with("spawn $program ") { return r.err.clone() }
+    let said = ctl.text.trim(r.err)
+    let end = std.num.min(said.len(), 200)
+    "$program $first failed: ${if r.late { "no answer in 5 s" } else { said[..said.floor_char_boundary(end)] }}"
+}
+
+/// What Herdr says it shows, and the regions of its layout.
+priv struct Look { status: std.json.Value, zoom: f64, regions: Option<ctl.pixels.Regions> }
+
+priv fn look(mut h: ctl.app.Host, home: str, area: str) -> Look needs { ctl.World } fails { ctl.Refused } {
+    let t = ctl.app.ask(mut h, .Status)?
+    let r = ctl.app.answer(mut h, t, .Status)?
+    if !r.ok { fail no("view_unavailable", "Herdr did not say what it shows: ${why(h.program(), "status", r)}") }
+    let status = match ctl.json.parse(r.out) { .Some(v) => v, .None => fail no("view_unavailable", "Herdr did not say what it shows: it gave no JSON") }
+    // Unknown is not empty: a Herdr that stops reporting overlays must not read as "nothing is in the way".
+    let over = ctl.app.covering(status) catch { e => fail no("view_unavailable", e.message) }
+    if area == "overlay" { fail no("view_unavailable", if over.is_empty() { "no overlay is open" } else { "Herdr reports no bounds for an overlay, so its crop cannot be proved" }) }
+    if !over.is_empty() { fail no("occluded_by_overlay", "${std.text.join(over, ", ")} is open over the window") }
+    let zoom = ctl.json.num_at(status, "zoom") ?? 0.0
+    let layout = ctl.json.str_at(status, "layout") ?? ""
+    if !(zoom > 0.0) || !is_layout(layout) { fail no("view_unavailable", "Herdr did not say which layout it shows") }
+    if area == "window" { return Look { status: status, zoom: zoom, regions: .None } }
+    let drawn = ctl.folder.read_json("$home/layouts/$layout.json") ?? std.json.Value.Null
+    let state = ctl.folder.read_json("$home/layouts/.state/$layout.json") ?? std.json.Value.Null
+    let regions = match ctl.pixels.regions(drawn, state) { .Some(x) => x, .None => fail no("view_unavailable", "the $layout layout has no plain row of regions to crop") }
+    if !regions.has(area) { fail no("view_unavailable", "$area is not showing") }
+    Look { status: status, zoom: zoom, regions: .Some(regions) }
+}
+
+/// `^[\w-][\w.-]*$`.
+priv fn is_layout(s: str) -> bool { !s.starts_with(".") && ctl.text.is_name(std.text.replace(s, ".", "_")) }
+
+/// The parts of the view that a caller would notice, as text.
+priv fn view_of(l: Look, keys: [str]) -> str {
+    let out = std.text.Builder.with_capacity(256)
+    for k in keys {
+        out.push_str(match ctl.json.get(l.status, k) { .Some(v) => ctl.json.text(v), .None => "-" })
+        out.push_byte(10)
+    }
+    if l.regions is .Some(r) { out.push_str(r.text()) }
+    out.finish()
+}
+
+/// The float that lies over the crop, if one does.
+priv fn float_over(status: std.json.Value, c: ctl.pixels.Crop) -> Option<str> {
+    match ctl.json.get(status, "floats")? {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                if ctl.json.list_at(values[i], "bounds") is .Some(b) && b.len() >= 4 {
+                    let n: Vec<f64> = []
+                    for j in 0u64..4 { n.push(match b[j] { .Number { value } => ctl.json.number_of(value) * c.scale, _ => 0.0 }) }
+                    let (x, y) = (c.x.to_f64(), c.y.to_f64())
+                    if n[2] > 0.0 && n[3] > 0.0 && n[0] < x + c.w.to_f64() && n[0] + n[2] > x && n[1] < y + c.h.to_f64() && n[1] + n[3] > y { return .Some(keys[i].clone()) }
+                }
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+priv fn read_snap(mut h: ctl.app.Host, o: Want) -> Option<ctl.surface.Snapshot> needs { ctl.World } fails { ctl.Refused } {
+    if !o.snap { return .None }
+    let dir = ctl.folder.private("herdr-ctl")?
+    let s = ctl.surface.of_region(mut h, dir, o.area) catch { e => fail no(e.code, e.message) }
+    .Some(s)
+}
+
+priv fn json_snap(s: Option<ctl.surface.Snapshot>) -> str {
+    let o = ctl.json.out()
+    if s is .Some(x) { ctl.show.put_snapshot(mut o, x) }
+    o.finish()
+}
+
+priv fn digest(parts: [[u8]]) -> str {
+    let d = std.crypto.Sha256.new()
+    for p in parts { d.update(p) }
+    std.enc.hex_str(d.finish())[..24].clone()
+}
+
+priv fn capture(mut h: ctl.app.Host, o: Want) -> Shot needs { ctl.World } fails { ctl.Refused } {
+    match o.area { "panel" | "window" | "sidebar" | "work" | "overlay" => (), _ => fail no("invalid_request", USAGE) }
+    let scale = o.scale ?? (if o.area == "window" { 1280.0 } else { 768.0 })
+    if scale != 768.0 && scale != 1024.0 && scale != 1280.0 { fail no("invalid_request", "--scale is one of 768, 1024, 1280") }
+    let quality = o.quality ?? 72.0
+    if !(quality >= 1.0 && quality <= 100.0 && std.f64.floor(quality) == quality) { fail no("invalid_request", "--quality is 1 to 100") }
+
+    let account = ctl.os.account_home()
+    let homes: Vec<str> = []
+    if account is .Some(a) { homes.push(a.clone()) }
+    if !h.vars.home.is_empty() { homes.push(h.vars.home.clone()) }
+    if !o.live_too && account is .None { fail no("view_unavailable", "the account's home can't be read, so this may be the live Herdr window") }
+    if h.vars.home.is_empty() && account is .Some(a) { h.vars.home = a.clone() }
+    let home = ctl.folder.absolute(h.vars.folder()?)
+    if !o.live_too && is_live(home, homes) {
+        fail no("view_unavailable", "this is the live Herdr window: a capture would hold every terminal in it. Use a demo profile (HERDR_APP_HOME)")
+    }
+    if o.snap && o.area != "sidebar" && o.area != "panel" { fail no("unsupported", "there is no snapshot of ${o.area}, only of sidebar and panel") }
+
+    // The window that is checked has to be the window that is captured.
+    h.pinned = home.clone()
+    let before = look(mut h, home, o.area)?
+    let snap_before = read_snap(mut h, o)?
+    let shots = shots_folder()?
+    let dir = "$shots/raw-${ctl.folder.random(8)?}"
+    std.sys.Fs.create_dir_mode(dir, 0o700) catch { e => fail ctl.from_io(e) }
+    // This also runs when a signal ends the wait: a raw window never outlives the command.
+    defer ctl.folder.remove(dir)
+    let raw = "$dir/window.png"
+    let program = h.program()
+    let t = ctl.app.spawn(mut h, program, ["shot", raw.clone()], ctl.app.LIMIT_NS)
+    let taken: Result<ctl.app.Reply, ctl.Refused> = try ctl.app.finish(mut h, t)
+    h.drop_call(t)
+    let png = ctl.folder.read(raw)
+    ctl.folder.remove(raw)
+    let r = match move taken { .Ok(x) => x, .Err(e) => fail e }
+    if !r.ok { fail no("capture_failed", why(program, "shot", r)) }
+    let file = match move png { .Some(b) => b, .None => fail no("capture_failed", "Herdr wrote no picture") }
+
+    let after = look(mut h, home, o.area)?
+    let snap_after = read_snap(mut h, o)?
+    if view_of(before, ["zoom", "layout"]) != view_of(after, ["zoom", "layout"]) { fail no("view_unavailable", "the layout changed during the capture") }
+
+    let img = ctl.pixels.decode(file)?
+    let crop = ctl.pixels.Crop { x: 0, y: 0, w: img.w, h: img.h, scale: 1.0 }
+    if after.regions is .Some(regions) {
+        let window = ctl.folder.read_json("$home/window.json") ?? std.json.Value.Null
+        let guess = 2.0
+        if ctl.json.list_at(window, "bounds") is .Some(b) && b.len() > 2 && b[2] is .Number { value } {
+            let g = std.f64.round(img.w.to_f64() / ctl.json.number_of(value))
+            if g >= 1.0 && g <= 4.0 { guess = g }
+        }
+        match ctl.pixels.prove(img, regions, o.area, after.zoom, [guess, 2.0, 1.0]) {
+            .Some(c) => crop = c
+            .None => fail no("view_unavailable", "the pixels do not show where ${o.area} starts and ends")
+        }
+        for l in [before.status.clone(), after.status.clone()] {
+            if float_over(l, crop) is .Some(f) { fail no("occluded_by_overlay", "$f floats over ${o.area}") }
+        }
+    }
+
+    let keys = ["zoom", "space", "tab", "focused_pane", "layout", "agent"]
+    let picture = ctl.pixels.bmp(img, crop)
+    let how = "${ctl.json.num(scale)}/${ctl.json.num(quality)}"
+    let out = Shot {
+        hash: digest([picture.view_of(), std.bytes.of_str(how).view_of()]), snap: snap_after.clone()
+        moved: view_of(before, keys) != view_of(after, keys) || json_snap(snap_before) != json_snap(snap_after)
+    }
+    let who = ctl.json.out()
+    who.open("[")
+    for s in [h.vars.terminal.clone(), h.vars.session.clone(), home.clone(), o.area.clone()] { who.str(s) }
+    who.raw(ctl.json.num(scale))
+    who.raw(ctl.json.num(quality))
+    who.close("]")
+    let memo = "$shots/last-${digest([std.bytes.of_str(who.finish()).view_of()])}.json"
+    match o.against {
+        .Nothing => ()
+        .Hash { hash } => if hash == out.hash {
+            out.unchanged = true
+            return out
+        }
+        .Last => {
+            let last = ctl.folder.read_json(memo) ?? std.json.Value.Null
+            let path = ctl.json.str_at(last, "path") ?? ""
+            if ctl.json.str_at(last, "hash") == .Some(out.hash.clone()) && ctl.folder.exists(path) {
+                out.unchanged = true
+                out.path = .Some(path)
+                out.width = (ctl.json.num_at(last, "width") ?? 0.0).to_u64()
+                out.height = (ctl.json.num_at(last, "height") ?? 0.0).to_u64()
+                return out
+            }
+        }
+    }
+
+    // Only cropped pixels reach the encoder. `sips -c` crops from the centre when its offset is 0 0, so it only resizes.
+    let input = "$dir/crop.bmp"
+    let output = "$dir/crop.jpg"
+    let _ = ctl.folder.create(input, picture)?
+    let args: Vec<str> = []
+    if std.num.max(crop.w, crop.h).to_f64() > scale { args = ["-Z", ctl.json.num(scale)] }
+    for a in ["-s", "format", "jpeg", "-s", "formatOptions", ctl.json.num(quality), input.clone(), "--out", output.clone()] { args.push(a.clone()) }
+    must(mut h, "/usr/bin/sips", args)?
+    let jpeg = match ctl.folder.read(output) { .Some(b) => b, .None => fail no("capture_failed", "the encoder gave no JPEG") }
+    let size = match ctl.pixels.jpeg_size(jpeg) { .Some(s) => s, .None => fail no("capture_failed", "the encoder gave no JPEG") }
+    let path = if o.out.is_empty() { "$shots/${o.area}-${out.hash}.jpg" } else { ctl.folder.absolute(o.out) }
+    ctl.folder.replace(path, "$path.${std.sys.Process.pid()}-${ctl.folder.random(4)?}", jpeg)?
+    let note = ctl.json.out()
+    note.open("{")
+    note.field("hash", out.hash)
+    note.field("path", path)
+    note.key("height")
+    note.raw("${size.height}")
+    note.key("width")
+    note.raw("${size.width}")
+    note.close("}")
+    ctl.folder.replace(memo, "$memo.${std.sys.Process.pid()}-${ctl.folder.random(4)?}", note.finish())?
+    out.path = .Some(path)
+    out.width = size.width
+    out.height = size.height
+    out.bytes = jpeg.len()
+    out
+}
+
+// ---- Output ----
+
+priv fn json_of(s: Shot, o: Want, ms: u64) -> str {
+    let j = ctl.json.out()
+    j.open("{")
+    j.key("path")
+    match s.path { .Some(p) => j.str(p), .None => j.raw("null") }
+    for (k, n) in [("width", s.width), ("height", s.height), ("bytes", s.bytes)] {
+        j.key(k)
+        j.raw("$n")
+    }
+    j.field("region", o.area)
+    for (k, b) in [("moved", s.moved), ("unchanged", s.unchanged)] {
+        j.key(k)
+        j.raw(if b { "true" } else { "false" })
+    }
+    j.key("ms")
+    j.raw("$ms")
+    if o.bridge { j.field("hash", s.hash) }
+    if s.snap is .Some(x) {
+        j.key("snap")
+        ctl.show.put_snapshot(mut j, x)
+        if o.bridge { j.field("snapText", ctl.show.snapshot(x, false)) }
+    }
+    j.close("}")
+    j.finish()
+}
+
+/// A shot in one line, and its snapshot in a frame of its own.
+priv fn text_of(s: Shot, o: Want) -> str {
+    let line = if s.unchanged { "unchanged ${o.area}" } else { "${s.path ?? "null"} ${s.width}x${s.height} ${s.bytes} bytes${if s.moved { ", moved during the capture" } else { "" }}" }
+    match s.snap { .Some(x) => "$line\n${ctl.show.frame(ctl.show.snapshot(x, false))}", .None => line }
+}
+
+pub fn command(mut h: ctl.app.Host, argv: [str], json: bool) -> ctl.main.End needs { ctl.World } fails { ctl.Refused } {
+    let started = std.sys.Clock.now()
+    let o = parse(argv)?
+    let s = capture(mut h, o) catch {
+        e => fail ctl.Refused { code: if e.code == "internal" { "capture_failed" } else { e.code.clone() }, message: e.message.clone() }
+    }
+    let ms = (std.sys.Clock.now() - started + 500000) / 1000000
+    ctl.main.End { text: if json { ctl.show.envelope(.None, .Some(.Json(json_of(s, o, ms)))) } else { text_of(s, o) }, code: 0 }
+}

@@ -1,0 +1,15 @@
+namespace ctl.args
+
+test "splits a batch line" {
+    assert words(" act  @e1\ton\r")? == ["act", "@e1", "on"]
+    assert words("fill @e1 \"two \\\"words\\\"\" \"\"")? == ["fill", "@e1", "two \"words\"", ""]
+}
+
+test "help is a flag only at the top" {
+    assert parse(["--help"], true)?.help
+    assert parse(["-h"], true)?.help
+    assert !parse(["fill", "@e1", "-h"], true)?.help
+    let refused = false
+    let _ = parse(["act", "@e1", "--help"], false) catch { e => { refused = e.code == "invalid_request"; Args { options: ctl.act.Options {}, words: [] } } }
+    assert refused
+}

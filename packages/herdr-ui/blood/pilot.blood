@@ -1,0 +1,63 @@
+/// Pilot's picker over the focused terminal. The popup isn't mounted while closed, so its own script answers and nothing opens.
+namespace ctl.pilot
+
+priv fn no(message: str) -> ctl.Refused { ctl.Refused { code: "unsupported", message: message.clone() } }
+
+priv struct Focus { terminal: str, remote: bool }
+
+priv fn focused(status: std.json.Value, tree: std.json.Value) -> Option<Focus> {
+    let pane = ctl.json.str_at(status, "focused_pane")?
+    if pane.is_empty() { return .None }
+    let spaces = ctl.json.list_at(tree, "spaces")?
+    for i in 0..spaces.len() {
+        if ctl.json.list_at(spaces[i], "tabs") is .Some(tabs) {
+            for j in 0..tabs.len() {
+                if ctl.json.list_at(tabs[j], "terminals") is .Some(ts) {
+                    for k in 0..ts.len() {
+                        if ctl.json.str_at(ts[k], "pane") is .Some(p) && p == pane {
+                            return .Some(Focus { terminal: ctl.json.string_at(ts[k], "terminal"), remote: ctl.json.truthy_at(spaces[i], "machine") })
+                        }
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+/// Names and descriptions only. A path or a skill's text is never passed on.
+pub fn skills(mut h: ctl.app.Host) -> ctl.surface.Snapshot needs { ctl.World } fails { ctl.Refused } {
+    let a = ctl.app.ask(mut h, .Status)?
+    let b = ctl.app.ask(mut h, .Ls)?
+    let status = ctl.app.take(mut h, a, .Status)?
+    let tree = ctl.app.take(mut h, b, .Ls)?
+    let at = match focused(status, tree) { .Some(f) => f, .None => fail no("no terminal has the focus, so Pilot's picker has no target") }
+    if at.remote { fail no("${at.terminal} is on another machine, whose skills can't be read here") }
+    let script = std.path.join(h.vars.folder()?, "mods/pilot/session-extract.mjs")
+    let _ = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(script)) catch { std.sys.IoError { .. } => fail no("Pilot is not installed in this Herdr") }
+    let node = match std.sys.which("node", .BinaryOnly) { .Some(p) => p, .None => fail no("node is not on PATH, and Pilot's picker needs it") }
+    let r = ctl.app.run(mut h, node, [script, "picker", "--terminal", at.terminal.clone()])?
+    // An older Pilot prints its usage.
+    let said = ctl.json.parse(r.out) ?? std.json.Value.Null
+    let elements: Vec<ctl.surface.Element> = []
+    let listed = false
+    if ctl.json.truthy_at(said, "ok") && ctl.json.list_at(said, "skills") is .Some(all) {
+        listed = true
+        for i in 0..all.len() {
+            elements.push(ctl.surface.Element {
+                ref_name: "", role: "skill", label: ctl.text.label(ctl.json.string_at(all[i], "name")), value: std.json.Value.Null, count: .None
+                detail: .Some(ctl.text.clean(ctl.json.string_at(all[i], "description"), 240)), cut: false, selected: false, can: "", mount: "", key: ""
+            })
+        }
+    }
+    if !listed {
+        let why = if ctl.json.truthy_at(said, "error") { "Pilot: ${ctl.text.label(ctl.json.string_at(said, "error"))}" } else { "this Pilot cannot list its skills" }
+        fail ctl.Refused { code: "unsupported", message: why, remedy: "update Pilot" }
+    }
+    let agent = match ctl.json.get(said, "agent") { .Some(v) => ctl.json.string(v), .None => "undefined" }
+    ctl.surface.Snapshot {
+        surface: "pilot", space: match ctl.json.get(status, "space") { .Some(v) => .Some(v.to_owned()), .None => .None }, caller_space: .None
+        overlays: ctl.app.covering(status)?, pending: false, partial: []
+        info: ctl.text.clean("skill picker over ${at.terminal} ($agent) · ${elements.len()} skills", 200), elements: elements
+    }
+}

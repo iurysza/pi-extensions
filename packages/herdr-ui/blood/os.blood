@@ -1,0 +1,28 @@
+/// What `std` does not give: who runs this, and where the account's home is.
+/// `account_home` reads macOS's `struct passwd`. Every other target answers `.None`, which refuses a shot.
+namespace ctl.os
+
+pub shareable extern service Native {
+    priv fn uid_raw() -> u32 = "getuid";
+    priv fn pw_raw(uid: u32, @ptr mut pwd: [u64], @ptr mut buf: [u8], size: std.ffi.CSize, @ptr mut found: [u64]) -> i32 = "getpwuid_r";
+    priv fn copy_raw(@ptr mut dst: [u8], src: u64, size: std.ffi.CSize) -> std.ffi.CSize = "strlcpy";
+}
+
+pub fn uid() -> u32 needs { Native } { Native.uid_raw() }
+
+/// The home folder in the password database, whatever `$HOME` says.
+pub fn account_home() -> Option<str> needs { Native } {
+    if !(std.os.target() is .MacOs) { return .None }
+    // Nine words; `pw_dir` is the seventh and points into `buf`.
+    let pwd: Vec<u64> = Vec.filled<u64>(9, 0)
+    let found: Vec<u64> = Vec.filled<u64>(1, 0)
+    let buf: Vec<u8> = Vec.filled<u8>(16384, 0)
+    let dir: Vec<u8> = Vec.filled<u8>(4096, 0)
+    let rc = Native.pw_raw(Native.uid_raw(), mut pwd.items.slice_mut(0, 9), mut buf.items.slice_mut(0, 16384), std.ffi.CSize.from_u64(16384), mut found.items.slice_mut(0, 1))
+    if rc != 0 || found[0] == 0 || pwd[6] == 0 { return .None }
+    let n = Native.copy_raw(mut dir.items.slice_mut(0, 4096), pwd[6], std.ffi.CSize.from_u64(4096)).to_u64()
+    // `pwd[6]` points into `buf`, which has to live until the copy is done.
+    if n == 0 || n >= 4096 || buf.len() == 0 { return .None }
+    let s = std.text.from_utf8_slice(dir.view_of()[0..n]) catch { std.Malformed { .. } => return .None }
+    .Some(s)
+}

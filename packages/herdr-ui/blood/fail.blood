@@ -1,0 +1,20 @@
+/// A command that ends early, as its caller reads it.
+namespace ctl
+
+/// `remedy` is empty when there is none.
+pub struct Refused {
+    pub code: str
+    pub message: str
+    pub remedy: str = ""
+}
+
+/// The code of a command ended by SIGHUP, SIGINT or SIGTERM. Never printed: the exit status says it.
+pub const STOPPED: str = "stopped"
+
+pub fn internal(message: str) -> Refused { Refused { code: "internal", message: message.clone() } }
+
+/// What an unexpected file error becomes.
+pub fn from_io(e: std.sys.IoError) -> Refused { internal("${e.path}: ${e.kind.message()}") }
+
+/// Everything a command may reach.
+pub bundle World = { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Signals, std.os.Libc, ctl.os.Native }

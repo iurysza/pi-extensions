@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { clean, terse } from '../herdr-ctl.mjs';
 
+/** `HERDR_CTL_TEST_BIN` puts another program through the same cases. */
+const CTL = process.env.HERDR_CTL_TEST_BIN ? [process.env.HERDR_CTL_TEST_BIN] : [process.execPath, fileURLToPath(new URL('../herdr-ctl.mjs', import.meta.url))];
 const at = (p) => fileURLToPath(new URL(p, import.meta.url));
 function stage(t, state = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'hctl-test-'));
@@ -15,14 +17,18 @@ function stage(t, state = {}) {
   const set = (more) => { s = { ...JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8')), ...more }; writeFileSync(join(dir, 'state.json'), JSON.stringify(s)); };
   writeFileSync(join(dir, 'state.json'), JSON.stringify(s));
   const env = { ...process.env, TMPDIR: dir, FAKE: dir, HERDR_APP_BIN: at('./fake-herdr-app.mjs'), HC_TERMINAL_ID: 't1', HC_SESSION: 'x', HERDR_APP_HOME: dir };
+  spawnSync(env.HERDR_APP_BIN, ['warm'], { env }); // its first run here can be slower than a snap waits
   const text = (args, input = '', more = {}) => new Promise((done) => {
-    const p = spawn(process.execPath, [at('../herdr-ctl.mjs'), ...args], { env: { ...env, ...more } });
+    const p = spawn(CTL[0], [...CTL.slice(1), ...args], { env: { ...env, ...more } });
     let out = ''; p.stdout.on('data', (d) => { out += d; }); p.on('close', (code) => done({ code, out })); p.stdin.end(input);
   });
   const ctl = async (...args) => JSON.parse((await text([...args, '--json'])).out);
   return { dir, set, text, ctl, acts: () => existsSync(join(dir, 'acts')) ? readFileSync(join(dir, 'acts'), 'utf8').length : 0 };
 }
-const leads = async (s) => (await s.ctl('snap', 'inbox')).value.elements[0];
+/** Setup only: macOS can hold up a launch for seconds, so a fake that was late is asked again. What a test asserts is never repeated. */
+const leads = async (s) => {
+  for (let i = 0; ; i++) { const r = await s.ctl('snap', 'inbox'); if (r.ok) return r.value.elements[0]; if (i === 4 || !/isn't showing/.test(r.error.message)) assert.fail(JSON.stringify(r)); }
+};
 
 test('snap then act, and the new ref is good while the old is not', async (t) => {
   const s = stage(t), el = await leads(s);
@@ -53,7 +59,8 @@ test('a page still loading is waited for, and said to be loading if it goes on',
   const s = stage(t, { loadingUntil: Date.now() + 700 });
   assert.equal((await s.ctl('snap', 'inbox')).value.pending, undefined);
   s.set({ loadingUntil: Date.now() + 60_000 });
-  assert.equal((await s.ctl('snap', 'inbox', '--timeout-ms', '300')).value.pending, true);
+  const still = await s.ctl('snap', 'inbox', '--timeout-ms', '1000'); // room for a slow start of the fake command
+  assert.equal(still.value?.pending, true, JSON.stringify(still));
 });
 
 test('a toast covers nothing', async (t) => {

@@ -1,0 +1,241 @@
+/// Text that came from someone else, and JavaScript's idea of length, space and numbers.
+namespace ctl.text
+
+/// Whether `c` is in the ECMAScript `\s` class.
+pub fn is_space(c: u32) -> bool {
+    if c < 128 { return c == 32 || (c >= 9 && c <= 13) }
+    c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029
+        || c == 0x202F || c == 0x205F || c == 0x3000 || c == 0xFEFF
+}
+
+/// The code points of Unicode 17 in Cc, Cf, Zl and Zp, as first and last. `std` has no category lookup.
+priv const HIDDEN: [u32; 42] = [
+    0x00, 0x1F, 0x7F, 0x9F, 0xAD, 0xAD, 0x600, 0x605, 0x61C, 0x61C, 0x6DD, 0x6DD, 0x70F, 0x70F, 0x890, 0x891
+    0x8E2, 0x8E2, 0x180E, 0x180E, 0x200B, 0x200F, 0x2028, 0x202E, 0x2060, 0x2064, 0x2066, 0x206F
+    0xFEFF, 0xFEFF, 0xFFF9, 0xFFFB, 0x110BD, 0x110BD, 0x110CD, 0x110CD, 0x13430, 0x1343F
+    0x1BCA0, 0x1BCA3, 0x1D173, 0x1D17A
+]
+
+pub fn is_hidden(c: u32) -> bool {
+    if c < 0xAD { return c < 0x20 || (c >= 0x7F && c <= 0x9F) }
+    let i: u64 = 4
+    while (i < 42) {
+        if c < HIDDEN[i] { return false }
+        if c <= HIDDEN[i + 1] { return true }
+        i += 2
+    }
+    c == 0xE0001 || (c >= 0xE0020 && c <= 0xE007F)
+}
+
+/// JS `.length`: UTF-16 code units.
+pub fn len16(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 0x80 || b >= 0xC0 { n += 1 }
+        if b >= 0xF0 { n += 1 }
+    }
+    n
+}
+
+/// `String.prototype.trim`.
+pub fn trim(s: str) -> str {
+    let start: u64 = 0
+    while (start < s.len()) {
+        let d = s.decode_char(start)
+        if !is_space(d.c) { break }
+        start += d.len
+    }
+    let end = s.len()
+    while (end > start) {
+        let p = end - 1
+        while (p > start && !s.is_char_boundary(p)) { p -= 1 }
+        if !is_space(s.decode_char(p).c) { break }
+        end = p
+    }
+    s[start..end].clone()
+}
+
+/// ASCII `\w`.
+priv fn word(b: u8) -> bool { (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 }
+
+/// The end of the run of `[\w-]` that starts at `i`.
+priv fn run(s: str, i: u64) -> u64 {
+    let at = i
+    while (at < s.len() && (word(s.byte(at)) || s.byte(at) == 45)) { at += 1 }
+    at
+}
+
+priv const KEYS: [str; 14] = [
+    "sk", "pk", "rk", "ghp", "gho", "ghs", "ghu", "github_pat", "glpat", "xoxa", "xoxb", "xoxp", "xoxr", "xoxs"
+]
+
+priv fn has(s: str, at: u64, what: str) -> bool {
+    if at + what.len() > s.len() { return false }
+    for i in 0..what.len() { if s.byte(at + i) != what.byte(i) { return false } }
+    true
+}
+
+/// Where a key that starts at `i` ends, or 0. The same four patterns as the reference:
+/// a known prefix and 12 more, an AWS id, a JWT, and `Bearer` with 12 or more.
+priv fn secret_end(s: str, i: u64) -> u64 {
+    let b = s.byte(i)
+    if b == 115 || b == 112 || b == 114 || b == 103 || b == 120 {
+        for p in KEYS {
+            let sep = i + p.len()
+            if has(s, i, p) && sep < s.len() && (s.byte(sep) == 45 || s.byte(sep) == 95) {
+                let end = run(s, sep + 1)
+                if end - sep - 1 >= 12 { return end }
+            }
+        }
+    }
+    if b == 65 && has(s, i, "AKIA") && i + 20 <= s.len() {
+        let ok = true
+        for j in i + 4..i + 20 {
+            let c = s.byte(j)
+            if !((c >= 48 && c <= 57) || (c >= 65 && c <= 90)) { ok = false }
+        }
+        if ok && (i + 20 == s.len() || !word(s.byte(i + 20))) { return i + 20 }
+    }
+    if b == 101 && has(s, i, "eyJ") {
+        let one = run(s, i + 3)
+        if one - i - 3 >= 10 && one < s.len() && s.byte(one) == 46 {
+            let two = run(s, one + 1)
+            if two - one - 1 >= 10 && two < s.len() && s.byte(two) == 46 {
+                let three = run(s, two + 1)
+                if three > two + 1 { return three }
+            }
+        }
+    }
+    if b == 66 && has(s, i, "Bearer") {
+        let at = i + 6
+        while (at < s.len() && is_space(s.decode_char(at).c)) { at += s.decode_char(at).len }
+        if at > i + 6 {
+            let end = at
+            while (end < s.len() && !is_space(s.decode_char(end).c)) { end += s.decode_char(end).len }
+            if len16(s[at..end]) >= 12 { return end }
+        }
+    }
+    0
+}
+
+pub fn redact(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let kept: u64 = 0
+    let i: u64 = 0
+    while (i < s.len()) {
+        if word(s.byte(i)) && (i == 0 || !word(s.byte(i - 1))) {
+            let end = secret_end(s, i)
+            if end > 0 {
+                out.push_str(s[kept..i])
+                out.push_str("[redacted]")
+                kept = end
+                i = end
+                continue
+            }
+        }
+        i += 1
+    }
+    out.push_str(s[kept..])
+    out.into_str_lossy()
+}
+
+/// Someone else's text as one bounded line, with no key in it and no way to close the frame it is shown in.
+pub fn clean(value: str, max: u64) -> str {
+    let s = redact(value)
+    let out = std.text.Builder.with_capacity(s.len() + 4)
+    let n: u64 = 0
+    // A gap is written only once something follows it, which also trims both ends.
+    let gap = false
+    let kept: u64 = 0
+    for c in s.chars() {
+        if is_hidden(c) || is_space(c) {
+            gap = n > 0
+            continue
+        }
+        if gap {
+            out.push_byte(32)
+            n += 1
+            if n == max - 1 { kept = out.len() }
+            gap = false
+        }
+        if c == 60 { out.push_str("‹") } else if c == 62 { out.push_str("›") } else { out.push_char(c) }
+        n += 1
+        if n == max - 1 { kept = out.len() }
+    }
+    let all = out.finish()
+    if n > max { "${all[..kept]}…" } else { all }
+}
+
+pub const LABEL: u64 = 120
+
+pub fn label(value: str) -> str { clean(value, LABEL) }
+
+/// JS `Number(string)`. `.None` is NaN.
+pub fn number(s: str) -> Option<f64> {
+    let t = trim(s)
+    if t.is_empty() { return .Some(0.0) }
+    if t == "Infinity" || t == "+Infinity" { return .Some(std.f64.INFINITY) }
+    if t == "-Infinity" { return .Some(std.f64.NEG_INFINITY) }
+    if t.len() > 2 && t.byte(0) == 48 {
+        let base: u64 = match t.byte(1) {
+            120 | 88 => 16
+            111 | 79 => 8
+            98 | 66 => 2
+            _ => 0
+        }
+        if base != 0 { return radix(t, base) }
+    }
+    // Digits, at most one point, and an exponent with digits: what `StrDecimalLiteral` allows.
+    let i: u64 = if t.byte(0) == 43 || t.byte(0) == 45 { 1 } else { 0 }
+    let digits: u64 = 0
+    let point = false
+    while (i < t.len()) {
+        let b = t.byte(i)
+        if b >= 48 && b <= 57 { digits += 1 } else if b == 46 && !point { point = true } else { break }
+        i += 1
+    }
+    if digits == 0 { return .None }
+    if i < t.len() {
+        if t.byte(i) != 101 && t.byte(i) != 69 { return .None }
+        i += 1
+        if i < t.len() && (t.byte(i) == 43 || t.byte(i) == 45) { i += 1 }
+        if i == t.len() { return .None }
+        while (i < t.len()) {
+            if t.byte(i) < 48 || t.byte(i) > 57 { return .None }
+            i += 1
+        }
+    }
+    let from: u64 = if t.byte(0) == 43 { 1 } else { 0 }
+    let v = std.num.parse_f64(t[from..]) catch { std.Malformed { .. } => return .None }
+    .Some(v)
+}
+
+priv fn radix(t: str, base: u64) -> Option<f64> {
+    let n = 0.0
+    for i in 2..t.len() {
+        let b = t.byte(i)
+        let d: u64 = if b >= 48 && b <= 57 { (b - 48).to_u64() } else if b >= 97 && b <= 102 { (b - 87).to_u64() } else if b >= 65 && b <= 70 { (b - 55).to_u64() } else { 99 }
+        if d >= base { return .None }
+        n = n * base.to_f64() + d.to_f64()
+    }
+    .Some(n)
+}
+
+/// `encodeURIComponent`.
+pub fn encode_uri(s: str) -> str {
+    let out = std.text.Builder.with_capacity(s.len() * 2)
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if word(b) || b == 45 || b == 46 || b == 33 || b == 126 || b == 42 || b == 39 || b == 40 || b == 41 {
+            out.push_byte(b)
+        } else {
+            out.push_byte(37)
+            for d in [(b >> 4).to_u64(), (b & 15).to_u64()] { out.push_str("0123456789ABCDEF"[d..d + 1]) }
+        }
+    }
+    out.finish()
+}
+
+/// `^[A-Za-z0-9_-]+$`.
+pub fn is_name(s: str) -> bool { !s.is_empty() && run(s, 0) == s.len() }

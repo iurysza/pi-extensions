@@ -1,0 +1,117 @@
+/// A caller's refs. A number never comes to mean something else, and only the terminal that took a snapshot can use its refs.
+namespace ctl.refs
+
+priv const KEEP: u64 = 500
+priv const KEEP_MS: f64 = 3600000.0
+priv const TRY_NS: u64 = 5000000
+
+priv struct Entry { name: str, id: str, used: f64, target: ctl.app.Target }
+
+priv struct State { next: f64, all: Vec<Entry> }
+
+pub fn owner(v: ctl.app.Vars) -> str { ctl.json.hash([v.terminal.clone(), v.session.clone(), v.app_home.clone()]) }
+
+priv fn path_of(dir: str, v: ctl.app.Vars) -> str { "$dir/refs-${owner(v)}.json" }
+
+priv fn field(v: view std.json.Value, k: str) -> str { ctl.json.str_at(v, k) ?? "" }
+
+/// The refs used within the hour. Older ones are dropped, but their numbers are never given out again (D1).
+priv fn load(path: str, now: f64) -> State needs { std.sys.Fs } {
+    let out = State { next: 1.0, all: [] }
+    if !ctl.folder.exists(path) { return out }
+    let v = ctl.folder.read_json(path) ?? std.json.Value.Null
+    let next = ctl.json.num_at(v, "next") ?? 0.0
+    if !(next >= 1.0 && next < 9007199254740992.0) {
+        // What it held can't be told, so start above anything it can have given out.
+        out.next = std.f64.floor(now / 1000.0)
+        return out
+    }
+    out.next = next
+    if ctl.json.get(v, "refs") is .Some(refs) {
+        match refs {
+            .Object { keys, values } => for i in 0..keys.len() {
+                let e = values[i]
+                let used = ctl.json.num_at(e, "used") ?? 0.0
+                if now - used > KEEP_MS { continue }
+                let target = ctl.app.Target { surface: field(e, "surface"), mod: field(e, "mod"), mount: field(e, "mount"), born: field(e, "born"), key: field(e, "key"), rev: field(e, "rev") }
+                out.all.push(Entry { name: keys[i].clone(), id: field(e, "id"), used: used, target: target })
+            }
+            _ => ()
+        }
+    }
+    out
+}
+
+pub fn find(dir: str, v: ctl.app.Vars, name: str) -> Option<ctl.app.Target> needs { std.sys.Fs, std.sys.Clock } {
+    let s = load(path_of(dir, v), ctl.folder.now_ms().to_f64())
+    for e in s.all { if e.name == name { return .Some(e.target.clone()) } }
+    .None
+}
+
+priv fn save(path: str, s: State) needs { std.sys.Fs, std.sys.Process } fails { ctl.Refused } {
+    let o = ctl.json.out()
+    o.open("{")
+    o.key("next")
+    o.raw(ctl.json.num(s.next))
+    o.key("refs")
+    o.open("{")
+    let n: u64 = 0
+    for e in s.all {
+        if n == KEEP { break }
+        n += 1
+        o.key(e.name)
+        o.open("{")
+        o.field("surface", e.target.surface)
+        o.field("mod", e.target.mod)
+        o.field("mount", e.target.mount)
+        o.field("born", e.target.born)
+        o.field("key", e.target.key)
+        o.field("rev", e.target.rev)
+        o.field("id", e.id)
+        o.key("used")
+        o.raw(ctl.json.num(e.used))
+        o.close("}")
+    }
+    o.close("}")
+    o.close("}")
+    ctl.folder.replace(path, "$path.${std.sys.Process.pid()}", o.finish())?
+}
+
+/// A ref for each target: the one it already has, or the next number.
+pub fn name(mut h: ctl.app.Host, dir: str, targets: [ctl.app.Target]) -> Vec<str> needs { ctl.World } fails { ctl.Refused } {
+    let path = path_of(dir, h.vars)
+    let lock = "$path.lock"
+    let tries: u64 = 0
+    while (!ctl.folder.create(lock, "")?) {
+        if ctl.folder.age_ms(lock) > 5000 { ctl.folder.remove(lock) }
+        if tries > 1000 { fail ctl.Refused { code: "pending", message: "another herdr-ctl holds the refs", remedy: "try again" } }
+        tries += 1
+        h.rest(TRY_NS)?
+    }
+    defer ctl.folder.remove(lock)
+    let now = ctl.folder.now_ms().to_f64()
+    let s = load(path, now)
+    let known = std.Map.new<str, u64>()
+    for i in 0..s.all.len() { known.insert(s.all[i].id.clone(), i) }
+    let out: Vec<str> = []
+    for t in targets {
+        let id = ctl.json.hash([t.mod.clone(), t.mount.clone(), t.born.clone(), t.key.clone(), t.rev.clone()])
+        match known.lookup(id) {
+            .Some(i) => {
+                s.all[i].used = now
+                s.all[i].target = t.clone()
+                out.push(s.all[i].name.clone())
+            }
+            .None => {
+                let ref_name = "@e${ctl.json.num(s.next)}"
+                s.next += 1.0
+                known.insert(id.clone(), s.all.len())
+                out.push(ref_name.clone())
+                s.all.push(Entry { name: ref_name, id: id, used: now, target: t.clone() })
+            }
+        }
+    }
+    s.all.sort_by { (a: Entry, b: Entry) -> std.Ordering => if a.used > b.used { .Less } else if a.used < b.used { .Greater } else { .Equal } }
+    save(path, s)?
+    out
+}

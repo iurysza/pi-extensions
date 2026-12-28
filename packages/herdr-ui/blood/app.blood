@@ -1,0 +1,485 @@
+/// Everything asked of Herdr: over its own socket, or through the `herdr-app` command when
+/// `HERDR_APP_BIN` names one or the socket's replies change shape.
+namespace ctl.app
+
+pub const LIMIT_NS: u64 = 5000000000
+priv const MAX_REPLY: u64 = 8388608
+/// A child's pipes can't be waited for together with the sockets, so they are looked at this often.
+priv const CHILD_NS: u64 = 1000000
+priv const LOOK_NS: u64 = 20000000
+pub const CHECK: str = "check that Herdr is open: herdr-app status"
+
+/// The variables that decide what is asked and who asks. An unset one is empty.
+pub struct Vars {
+    pub terminal: str = ""
+    pub has_terminal: bool = false
+    pub session: str = ""
+    /// `HERDR_APP_HOME` as given. It is part of the owner of refs.
+    pub app_home: str = ""
+    pub home: str = ""
+    pub bin: str = ""
+}
+
+priv fn env(k: str) -> str needs { std.sys.Env } { std.sys.Env.var(k) ?? "" }
+
+pub fn vars() -> Vars needs { std.sys.Env } {
+    Vars {
+        terminal: env("HC_TERMINAL_ID"), has_terminal: std.sys.Env.var("HC_TERMINAL_ID").is_some(), session: env("HC_SESSION")
+        app_home: env("HERDR_APP_HOME"), home: env("HOME"), bin: env("HERDR_APP_BIN")
+    }
+}
+
+/// The app's home folder, as given.
+pub fn Vars.folder(v: Vars) -> str fails { ctl.Refused } {
+    if !v.app_home.is_empty() { return v.app_home.clone() }
+    if v.home.is_empty() { fail ctl.Refused { code: "unsupported", message: "HOME is not set" } }
+    std.path.join(v.home, ".config/herdr-app")
+}
+
+/// One run: what it has asked, how it asks, and the signal that ended it.
+pub linear struct Host {
+    pub vars: Vars
+    /// Use the command from here on. Set by `HERDR_APP_BIN` or by a reply with the wrong shape.
+    pub cli: bool
+    /// The only app home that sockets and children see. Empty takes it from the environment.
+    pub pinned: str
+    /// The number of the signal that ended the run, or 0.
+    pub stopped: i32
+    priv poller: std.sys.Poller
+    priv events: Vec<std.sys.PollEvent>
+    priv sigs: std.sys.SignalWatcher
+    priv calls: Vec<Call>
+}
+
+pub fn open_host(vars: Vars) -> Host needs { ctl.World } fails { std.sys.IoError } {
+    let sigs = std.sys.Signals.open([.Hup, .Int, .Term])?
+    let poller = std.sys.Poll.open() catch {
+        e => {
+            std.sys.Signals.close(move sigs) catch { std.sys.IoError { .. } => () }
+            fail e
+        }
+    }
+    if std.sys.Signals.poll_fd(sigs) is .Some(fd) {
+        std.sys.Poll.register_fd(mut poller, fd, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable)) catch { std.sys.IoError { .. } => () }
+    }
+    Host { vars: vars.clone(), cli: !vars.bin.is_empty(), pinned: "", stopped: 0, poller: move poller, events: [], sigs: move sigs, calls: std.Vec.new_linear<Call>() }
+}
+
+/// Ends the run. A child that still works for it is killed.
+pub fn close_host(move h: Host) needs { ctl.World } {
+    for i in 0..h.calls.len_linear() { release(mut h.calls[i], mut h.poller) }
+    let Host { poller, sigs, calls, .. } = move h
+    std.Vec.drain_with(move calls) { move c =>
+        let Call { child, .. } = move c
+        std.Vec.drain_with(move child) { move x => std.sys.IoChild.abort(move x) }
+    }
+    std.sys.Poll.close(mut poller) catch { std.sys.IoError { .. } => () }
+    std.sys.Signals.close(move sigs) catch { std.sys.IoError { .. } => () }
+}
+
+/// Moves every call on, waiting up to `ns` for one of them. False once a signal asked this run to end.
+pub fn Host.tick(mut h: Host, ns: u64) -> bool needs { ctl.World } {
+    if h.stopped != 0 { return false }
+    let wait = ns
+    for i in 0..h.calls.len_linear() { if h.calls[i].child.len_linear() > 0 { wait = std.num.min(ns, CHILD_NS) } }
+    let _ = std.sys.Poll.wait(mut h.poller, mut h.events, .Some(wait)) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Clock.sleep(std.time.nanos(wait))
+            0u64
+        }
+    }
+    let got = std.sys.Signals.try_recv(h.sigs) catch { std.sys.IoError { .. } => .None }
+    if got is .Some(s) { h.stopped = s.number() }
+    for i in 0..h.calls.len_linear() { step(mut h.calls[i], mut h.poller) }
+    h.stopped == 0
+}
+
+pub fn stop() -> ctl.Refused { ctl.Refused { code: ctl.STOPPED, message: "" } }
+
+/// `tick`, for a wait with nothing to settle when it is cut short.
+pub fn Host.rest(mut h: Host, ns: u64) needs { ctl.World } fails { ctl.Refused } {
+    if !h.tick(ns) { fail stop() }
+}
+
+/// The program that stands for Herdr's own command.
+pub fn Host.program(h: Host) -> str { if h.vars.bin.is_empty() { "herdr-app" } else { h.vars.bin.clone() } }
+
+// ---- What can be asked ----
+
+/// The mods a request can name: those of the surface table, or a panel's `front`.
+pub struct ModName { priv name: str }
+
+pub fn mod_name(s: str) -> Option<ModName> { if ctl.text.is_name(s) { .Some(ModName { name: s.clone() }) } else { .None } }
+
+pub enum Change { Toggle, Set { on: bool }, Fill { text: str } }
+
+/// What a ref names: one state of one control.
+pub struct Target {
+    pub surface: str
+    pub mod: str
+    pub mount: str
+    pub born: str
+    pub key: str
+    pub rev: str
+}
+
+pub enum UiBody {
+    Snap { dir: str }
+    Act { dir: str, target: Target, exp: i64, change: Change }
+}
+
+/// The only things this program can ask of Herdr. None of them names a pane, the focus or a terminal.
+pub enum AppRequest {
+    Status
+    Ls
+    Ui { target: ModName, body: UiBody }
+}
+
+pub fn push_change(mut o: ctl.json.Out, change: Change) {
+    match change {
+        .Toggle => ()
+        .Set { on } => {
+            o.key("value")
+            o.raw(if on { "true" } else { "false" })
+        }
+        .Fill { text } => o.field("text", text)
+    }
+}
+
+pub fn command_of(target: ModName, body: UiBody) -> str {
+    let o = ctl.json.out()
+    o.open("{")
+    o.key("v")
+    o.raw("1")
+    match body {
+        .Snap { dir } => {
+            o.field("op", "snap")
+            o.field("dir", dir)
+        }
+        .Act { dir, target: t, exp, change } => {
+            o.field("op", "act")
+            o.field("dir", dir)
+            o.field("mount", t.mount)
+            o.field("born", t.born)
+            o.field("key", t.key)
+            o.field("rev", t.rev)
+            o.key("exp")
+            o.raw("$exp")
+            push_change(mut o, change)
+        }
+    }
+    o.close("}")
+    "${target.name}.ui:${ctl.text.encode_uri(o.finish())}"
+}
+
+// ---- One request ----
+
+/// What came of a request, as the `herdr-app` command would tell it.
+pub struct Reply {
+    pub ok: bool
+    pub out: str = ""
+    pub err: str = ""
+    /// Nothing came back in time.
+    pub late: bool = false
+}
+
+/// A request on its way: a socket in `fd`, or one child.
+priv linear struct Call {
+    done: Option<Reply>
+    socket: bool
+    fd: i32
+    child: std.Vec<std.sys.IoChild>
+    out_open: bool
+    err_open: bool
+    tx: std.bytes.Bytes
+    sent: u64
+    out: std.bytes.Bytes
+    err: std.bytes.Bytes
+    end: u64
+}
+
+/// The place of a call in its run.
+@derive(Copy)
+pub struct Ticket { priv at: u64 }
+
+priv fn blank(done: Option<Reply>, limit: u64) -> Call needs { std.sys.Clock } {
+    Call {
+        done: done.clone(), socket: false, fd: -1, child: std.Vec.new_linear<std.sys.IoChild>(), out_open: true, err_open: true, tx: std.bytes.Bytes.new(), sent: 0
+        out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new(), end: std.sys.Clock.now() + limit
+    }
+}
+
+priv fn keep(mut h: Host, move c: Call) -> Ticket {
+    let at = h.calls.len_linear()
+    std.Vec.push_linear(mut h.calls, move c)
+    Ticket { at: at }
+}
+
+/// Starts `program`. `tick` reads its output.
+pub fn spawn(mut h: Host, program: str, args: [str], limit: u64) -> Ticket needs { ctl.World } {
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    if !h.pinned.is_empty() {
+        let all: Vec<str> = ["HERDR_APP_HOME=${h.pinned}"]
+        for e in std.sys.Env.vars_bytes() {
+            let k = std.text.from_utf8_lossy(e.key.view_of())
+            if k != "HERDR_APP_HOME" { all.push("$k=${std.text.from_utf8_lossy(e.value.view_of())}") }
+        }
+        cmd.env = .Some(all)
+    }
+    let options = std.sys.SpawnOptions { stdin: .Null, ..std.sys.SpawnOptions.piped() }
+    let child = std.sys.spawn_io(cmd, options) catch {
+        std.sys.IoError { kind, .. } => {
+            let why = match kind { .NotFound => "ENOENT", .Denied => "EACCES", _ => kind.message() }
+            return keep(mut h, blank(.Some(Reply { ok: false, err: "spawn $program $why" }), limit))
+        }
+    }
+    let c = blank(.None, limit)
+    std.Vec.push_linear(mut c.child, move child)
+    keep(mut h, move c)
+}
+
+/// The words Herdr's own command uses for a window that is not there.
+priv fn errno_text(code: i32) -> str {
+    let words = if code == std.os.ENOENT { "No such file or directory" }
+        else if code == std.os.ECONNREFUSED { "Connection refused" }
+        else if code == std.os.EACCES { "Permission denied" }
+        else if code == std.os.ENOTDIR { "Not a directory" }
+        else if code == std.os.EAGAIN { "Resource temporarily unavailable" }
+        else { "Unknown error" }
+    "$words (os error $code)"
+}
+
+priv fn dial(mut h: Host, path: str, line: str, limit: u64) -> Ticket needs { ctl.World } {
+    let fd = std.os.unix_connect_nonblocking(path) catch {
+        std.os.Errno { code } => return keep(mut h, blank(.Some(Reply { ok: false, err: "herdr-app: no Herdr window at $path: ${errno_text(code)}" }), limit))
+    }
+    let c = blank(.None, limit)
+    c.socket = true
+    std.sys.Poll.register_fd(mut h.poller, std.os.Fd.borrow(fd), std.sys.Token { raw: 2 }, std.sys.Interest.of(.Readable)) catch { std.sys.IoError { .. } => () }
+    c.fd = std.os.into_raw(move fd)
+    // The app's own client keeps its side open until the reply is in, so this does too.
+    c.tx.push_str(line)
+    step(mut c, mut h.poller)
+    keep(mut h, move c)
+}
+
+/// Sends `req` and gives up on its answer after `limit` nanoseconds. Never waits.
+pub fn start_within(mut h: Host, req: AppRequest, limit: u64) -> Ticket needs { ctl.World } fails { ctl.Refused } {
+    if !h.cli {
+        let folder = if h.pinned.is_empty() { h.vars.folder()? } else { h.pinned.clone() }
+        let path = std.path.join(folder, "herdr-app.sock")
+        if path.len() <= std.os.UNIX_PATH_MAX {
+            let line = match req {
+                .Status => "{\"status\":true}\n"
+                .Ls => "{\"ls\":true}\n"
+                .Ui { target, body } => {
+                    let o = ctl.json.out()
+                    o.open("{")
+                    o.field("do", command_of(target, body))
+                    o.key("args")
+                    o.raw("null")
+                    o.close("}")
+                    "${o.finish()}\n"
+                }
+            }
+            return dial(mut h, path, line, limit)
+        }
+        h.cli = true
+    }
+    let program = h.program()
+    match req {
+        .Status => spawn(mut h, program, ["status"], limit)
+        .Ls => spawn(mut h, program, ["ls"], limit)
+        .Ui { target, body } => spawn(mut h, program, ["do", command_of(target, body)], limit)
+    }
+}
+
+pub fn start(mut h: Host, req: AppRequest) -> Ticket needs { ctl.World } fails { ctl.Refused } { start_within(mut h, req, LIMIT_NS)? }
+
+pub fn Host.reply(h: Host, t: Ticket) -> Option<Reply> { h.calls[t.at].done.clone() }
+
+/// Whether the call is over, and whether it failed.
+pub fn Host.is_done(h: Host, t: Ticket) -> bool { h.calls[t.at].done.is_some() }
+pub fn Host.has_failed(h: Host, t: Ticket) -> bool { h.calls[t.at].done is .Some(r) && !r.ok }
+
+/// Ends the call, finished or not.
+pub fn Host.drop_call(mut h: Host, t: Ticket) needs { ctl.World } { release(mut h.calls[t.at], mut h.poller) }
+
+/// The line that came over the socket, as the command would report it.
+pub fn judge(line: str) -> Reply {
+    if ctl.json.parse(line) is .Some(v) && ctl.json.get(v, "error") is .Some(_) {
+        let pretty = std.json.format_pretty(line) catch { std.json.Bad { .. } => line.clone() }
+        return Reply { ok: false, err: pretty }
+    }
+    Reply { ok: true, out: line.clone() }
+}
+
+priv fn step(mut c: Call, mut poller: std.sys.Poller) needs { ctl.World } {
+    if c.done.is_some() { return }
+    if c.fd >= 0 { step_socket(mut c) } else { step_child(mut c) }
+    if c.done is .None && std.sys.Clock.now() >= c.end { c.done = .Some(Reply { ok: false, late: true }) }
+    if c.done.is_some() { release(mut c, mut poller) }
+}
+
+priv fn step_socket(mut c: Call) needs { ctl.World } {
+    let fd = std.os.from_raw(c.fd)
+    while (c.sent < c.tx.len()) {
+        let n = std.os.send(fd, c.tx.view_of()[c.sent..c.tx.len()]) catch {
+            std.os.Errno { code } => {
+                if code != std.os.EAGAIN { c.done = .Some(Reply { ok: false, err: "herdr-app: ${errno_text(code)}" }) }
+                0
+            }
+        }
+        if n == 0 { break }
+        c.sent += n
+    }
+    while (c.done is .None) {
+        let seen = c.out.len()
+        let more = true
+        let n = std.sys.Net.recv_upto(fd, mut c.out, 65536) catch {
+            std.sys.IoError { kind, .. } => {
+                // A lost connection ends the reply, whatever came before it.
+                if kind is .WouldBlock { more = false }
+                0
+            }
+        }
+        if !more { break }
+        let at = std.bytes.find_byte(c.out.view_of(), seen, c.out.len(), 10)
+        if at < c.out.len() || n == 0 {
+            c.done = .Some(judge(std.text.from_utf8_lossy(c.out.view_of()[0..at])))
+        } else if c.out.len() > MAX_REPLY {
+            c.done = .Some(Reply { ok: false, err: "herdr-app: the reply is over 8 MiB" })
+        }
+    }
+    let _ = std.os.into_raw(move fd)
+}
+
+/// Reads what the child has written, and its exit once both pipes are closed.
+priv fn step_child(mut c: Call) needs { ctl.World } {
+    if c.child.len_linear() == 0 { return }
+    while (c.out_open) {
+        let quiet = false
+        let got = std.sys.IoChild.read_stdout_within(mut c.child[0], mut c.out, 0) catch {
+            std.sys.IoError { kind, .. } => {
+                if kind is .TimedOut { quiet = true }
+                0
+            }
+        }
+        if quiet { break }
+        if got == 0 { c.out_open = false }
+    }
+    while (c.err_open) {
+        let quiet = false
+        let got = std.sys.IoChild.read_stderr_within(mut c.child[0], mut c.err, 0) catch {
+            std.sys.IoError { kind, .. } => {
+                if kind is .TimedOut { quiet = true }
+                0
+            }
+        }
+        if quiet { break }
+        if got == 0 { c.err_open = false }
+    }
+    if c.out_open || c.err_open { return }
+    let ended = std.sys.IoChild.try_wait(mut c.child[0]) catch { std.sys.IoError { .. } => .Some(std.sys.Exit.Unknown) }
+    if ended is .Some(exit) {
+        let ok = exit is .Code { code: 0 }
+        let out = std.text.from_utf8_lossy(c.out.view_of())
+        let err = std.text.from_utf8_lossy(c.err.view_of())
+        if err.is_empty() { err = out.clone() }
+        if !ok && err.is_empty() && exit is .Code { code } { err = "exit $code" }
+        c.done = .Some(Reply { ok: ok, out: out, err: err })
+    }
+}
+
+/// Gives back what the call holds. A child that still runs is killed.
+priv fn release(mut c: Call, mut poller: std.sys.Poller) needs { ctl.World } {
+    if c.fd >= 0 {
+        std.sys.Poll.deregister(mut poller, c.fd) catch { std.sys.IoError { .. } => () }
+        std.os.close_quiet(std.os.from_raw(c.fd))
+        c.fd = -1
+    }
+    if c.child.len_linear() > 0 {
+        let child = std.Vec.pop_linear(mut c.child) catch { std.NotFound => return }
+        std.sys.IoChild.abort(move child)
+    }
+}
+
+/// Waits for the answer.
+pub fn finish(mut h: Host, t: Ticket) -> Reply needs { ctl.World } fails { ctl.Refused } {
+    while (!h.is_done(t)) { h.rest(LOOK_NS)? }
+    h.reply(t) ?? Reply { ok: false }
+}
+
+/// Runs a program to its end.
+pub fn run(mut h: Host, program: str, args: [str]) -> Reply needs { ctl.World } fails { ctl.Refused } {
+    let t = spawn(mut h, program, args, LIMIT_NS)
+    finish(mut h, t)?
+}
+
+// ---- Reads ----
+
+@derive(Copy)
+pub enum Verb { Status, Ls, Commands }
+
+pub fn Verb.name(v: Verb) -> str { match v { .Status => "status", .Ls => "ls", .Commands => "commands" } }
+
+priv fn shaped(v: Verb, r: Reply) -> bool {
+    let key = match v { .Status => "overlays", .Ls => "spaces", .Commands => return true }
+    match ctl.json.parse(r.out) { .Some(j) => ctl.json.list_at(j, key).is_some(), .None => false }
+}
+
+pub fn ask(mut h: Host, v: Verb) -> Ticket needs { ctl.World } fails { ctl.Refused } {
+    match v {
+        .Status => start(mut h, .Status)?
+        .Ls => start(mut h, .Ls)?
+        // This works with no window open, so it never uses the socket.
+        .Commands => {
+            let program = h.program()
+            spawn(mut h, program, ["commands"], LIMIT_NS)
+        }
+    }
+}
+
+/// The reply to a read. One with the wrong shape is asked for once more through the command (D11).
+pub fn answer(mut h: Host, t: Ticket, v: Verb) -> Reply needs { ctl.World } fails { ctl.Refused } {
+    let r = finish(mut h, t)?
+    if h.calls[t.at].socket && r.ok && !shaped(v, r) {
+        h.cli = true
+        let program = h.program()
+        return run(mut h, program, [v.name()])?
+    }
+    r
+}
+
+/// The JSON a read answered with, or the refusal.
+pub fn json_of(r: Reply, v: Verb) -> std.json.Value fails { ctl.Refused } {
+    if !r.ok { fail ctl.Refused { code: "unsupported", message: "herdr-app ${v.name()} failed: ${ctl.text.label(r.err)}", remedy: CHECK } }
+    match ctl.json.parse(r.out) {
+        .Some(j) => j
+        .None => fail ctl.Refused { code: "unsupported", message: "herdr-app ${v.name()} gave no JSON" }
+    }
+}
+
+pub fn take(mut h: Host, t: Ticket, v: Verb) -> std.json.Value needs { ctl.World } fails { ctl.Refused } {
+    let r = answer(mut h, t, v)?
+    json_of(r, v)?
+}
+
+pub fn read(mut h: Host, v: Verb) -> std.json.Value needs { ctl.World } fails { ctl.Refused } {
+    let t = ask(mut h, v)?
+    take(mut h, t, v)?
+}
+
+/// What covers the window. A toast takes neither the keyboard nor the panel. Not told is not clear (D3).
+pub fn covering(status: std.json.Value) -> Vec<str> fails { ctl.Refused } {
+    let out: Vec<str> = []
+    match ctl.json.list_at(status, "overlays") {
+        .Some(all) => for i in 0..all.len() {
+            let name = ctl.json.string(all[i])
+            if name != "toast" { out.push(name) }
+        }
+        .None => fail ctl.Refused { code: "unsupported", message: "Herdr did not say whether anything covers the window", remedy: CHECK }
+    }
+    out
+}

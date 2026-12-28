@@ -1,0 +1,112 @@
+/// The private folder that a mod answers into, and files that only one side can make.
+namespace ctl.folder
+
+priv const KEEP_MS: i64 = 3600000
+
+pub fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000 }
+
+/// `os.tmpdir()`.
+priv fn temp() -> str needs { std.sys.Env } {
+    for k in ["TMPDIR", "TMP", "TEMP"] {
+        let v = std.sys.Env.var(k) ?? ""
+        if !v.is_empty() { return if v.len() > 1 && v.ends_with("/") { v[..v.len() - 1].clone() } else { v } }
+    }
+    "/tmp"
+}
+
+/// Makes `<temp>/<name>-<uid>`, or refuses one that is not a folder of this user alone.
+pub fn private(name: str) -> str needs { ctl.World } fails { ctl.Refused } {
+    let uid = ctl.os.uid()
+    let root = std.sys.Fs.resolve(temp()) catch { e => fail ctl.from_io(e) }
+    let dir = std.path.join(root, "$name-$uid")
+    let no = "$dir is not a private folder of this user"
+    std.sys.Fs.create_dir_mode(dir, 0o700) catch {
+        e => if !(e.kind is .Exists) { fail ctl.from_io(e) }
+    }
+    let st = std.os.lstat(dir) catch { std.os.Errno { code } => fail ctl.from_io(std.sys.io_of(code, dir)) }
+    let mode = std.sys.stat_mode(st).to_u32()
+    if mode & 0o170000 != 0o040000 || std.sys.stat_uid(st) != uid { fail ctl.Refused { code: "unsupported", message: no } }
+    if mode & 0o077 != 0 {
+        // Read only, and never through a link that took its place.
+        let fd = std.sys.Fs.open(dir, .ReadNonBlockNoFollow) catch { _ => fail ctl.Refused { code: "unsupported", message: no } }
+        let failed = false
+        std.os.fchmod(std.os.Fd.borrow(fd).raw_fd(), 0o700) catch { std.os.Errno { .. } => { failed = true } }
+        std.sys.Fs.close_quiet(move fd)
+        if failed { fail ctl.Refused { code: "unsupported", message: no } }
+    }
+    dir
+}
+
+/// How long ago `path` last changed, or -1 when it is gone.
+pub fn age_ms(path: str) -> i64 needs { std.sys.Fs, std.sys.Clock } {
+    let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return -1 }
+    now_ms() - st.modified.ns / 1000000
+}
+
+pub fn remove(path: str) needs { std.sys.Fs } { std.sys.Fs.remove_tree(path) catch { std.sys.IoError { .. } => () } }
+
+/// Deletes what is over an hour old. A refs file stays: with it gone, `@e1` would come to mean something else (D1).
+pub fn prune(dir: str) needs { std.sys.Fs, std.sys.Clock } {
+    for name in names(dir) {
+        if name.starts_with("refs-") && name.ends_with(".json") { continue }
+        let path = "$dir/$name"
+        if age_ms(path) > KEEP_MS { remove(path) }
+    }
+}
+
+pub fn names(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let all = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return out }
+    for e in all { out.push(e.name.clone()) }
+    out
+}
+
+pub fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false } }
+
+/// Makes `path` hold `text`. False when it was already there: whoever makes a file first decides.
+pub fn create(path: str, text: [u8]) -> bool needs { std.sys.Fs } fails { ctl.Refused } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o600) catch {
+        e => {
+            if e.kind is .Exists { return false }
+            fail ctl.from_io(e)
+        }
+    }
+    let bad: Option<std.sys.IoError> = .None
+    std.sys.Fs.write_all(fd, text) catch { e => { bad = .Some(e) } }
+    std.sys.Fs.close_quiet(move fd)
+    if bad is .Some(e) { fail ctl.from_io(e) }
+    true
+}
+
+/// Puts `text` at `path` in one step.
+pub fn replace(path: str, tmp: str, text: [u8]) needs { std.sys.Fs } fails { ctl.Refused } {
+    remove(tmp)
+    if !create(tmp, text)? { fail ctl.internal("$tmp is in the way") }
+    std.sys.Fs.rename(tmp, path) catch {
+        e => {
+            remove(tmp)
+            fail ctl.from_io(e)
+        }
+    }
+}
+
+pub fn read(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let b = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return .None }
+    .Some(b)
+}
+
+pub fn read_json(path: str) -> Option<std.json.Value> needs { std.sys.Fs } {
+    match read(path) { .Some(b) => ctl.json.parse(b), .None => .None }
+}
+
+/// `path.resolve(p)`.
+pub fn absolute(p: str) -> str needs { std.sys.Fs } {
+    let whole = if p.starts_with("/") { p.clone() } else { std.path.join(std.sys.Fs.resolve(".") catch { std.sys.IoError { .. } => "/" }, p) }
+    std.path.normalize(whole)
+}
+
+/// `n` random bytes as hex.
+pub fn random(n: u64) -> str needs { std.sys.Random } fails { ctl.Refused } {
+    let b = std.sys.Random.bytes(n) catch { std.os.Errno { .. } => fail ctl.internal("no random bytes") }
+    std.enc.hex_str(b)
+}

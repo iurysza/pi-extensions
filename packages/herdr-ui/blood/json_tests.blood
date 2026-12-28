@@ -1,0 +1,27 @@
+namespace ctl.json
+
+priv fn again(s: str) -> str {
+    match parse(s) { .Some(v) => text(v), .None => "bad" }
+}
+
+test "numbers print as JavaScript prints them" {
+    let cases: Vec<(str, str)> = [
+        ("1.0", "1"), ("1e21", "1e+21"), ("1e20", "100000000000000000000"), ("-0", "0"), ("0.000001", "0.000001"), ("1e-7", "1e-7")
+        ("1.5e-9", "1.5e-9"), ("123456789012345678901234", "1.2345678901234569e+23"), ("0.1", "0.1"), ("-2.50", "-2.5"), ("9007199254740993", "9007199254740992")
+        ("1e999", "null"), ("5e-324", "5e-324"), ("1.7976931348623157e308", "1.7976931348623157e+308"), ("100", "100"), ("1234.5", "1234.5")
+    ]
+    for c in cases { assert again(c.0) == c.1 }
+}
+
+test "keys come in JavaScript's order" {
+    assert again("{\"b\":1,\"10\":2,\"2\":3,\"a\":4,\"b\":5,\"01\":6}") == "{\"2\":3,\"10\":2,\"b\":5,\"a\":4,\"01\":6}"
+}
+
+test "strings escape as JSON.stringify escapes them" {
+    assert again("\"\\u0001\\b\\f\\n\\r\\t\\\"\\\\/\\u007f\\u2028\"") == "\"\\u0001\\b\\f\\n\\r\\t\\\"\\\\/\u{7f}\u{2028}\""
+}
+
+test "hash matches the reference" {
+    // node: sha256(JSON.stringify(["t1","x",""])).slice(0, 24)
+    assert hash(["t1", "x", ""]) == "0fcb15566bd1e913ac970c05"
+}

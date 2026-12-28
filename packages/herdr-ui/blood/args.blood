@@ -1,0 +1,101 @@
+/// The command line, and the words of a batch line.
+namespace ctl.args
+
+pub const USAGE: str = r#"herdr-ctl here | snap [inbox|project|panel|chats|pilot] | actions [surface] | act <@ref> [on|off] | fill <@ref> <text>
+          open <page> | do <status|ls|commands> | batch (one command per line on stdin)
+          shot <panel|window|sidebar|work|overlay> [--out <file>] [--scale 768|1024|1280] [--quality 72] [--if-changed] [--with-snap]
+flags: --json  --mount <id>  --request <id>  --timeout-ms <n>  --all (only when a list ends in "… more")"#
+
+pub struct Args {
+    pub json: bool = false
+    pub all: bool = false
+    pub help: bool = false
+    pub version: bool = false
+    pub options: ctl.act.Options
+    pub words: Vec<str>
+}
+
+pub fn wrong(message: str) -> ctl.Refused { ctl.Refused { code: "invalid_request", message: message.clone(), remedy: USAGE } }
+
+/// `top` is false for a batch line, where `--help` would hide that the rest of the line was not done.
+pub fn parse(argv: [str], top: bool) -> Args fails { ctl.Refused } {
+    let o = Args { options: ctl.act.Options {}, words: [] }
+    let i: u64 = 0
+    while (i < argv.len) {
+        let a = argv[i].clone()
+        i += 1
+        match a {
+            "--" => {
+                while (i < argv.len) {
+                    o.words.push(argv[i].clone())
+                    i += 1
+                }
+            }
+            "--json" => o.json = true
+            "--all" => o.all = true
+            "--help" if top => o.help = true
+            "--version" if top => o.version = true
+            "--mount" | "--request" | "--timeout-ms" => {
+                if i >= argv.len { fail wrong("$a needs a value") }
+                let v = argv[i].clone()
+                i += 1
+                if a == "--mount" { o.options.mount = .Some(v) }
+                else if a == "--request" { o.options.request = .Some(v) }
+                else { o.options.timeout = .Some(millis(v)?) }
+            }
+            _ => {
+                if a.starts_with("--") { fail wrong("no flag called ${ctl.text.label(a)}") }
+                // Only as the first argument: `fill @e1 -h` still fills `-h`.
+                if top && a == "-h" && i == 1 { o.help = true } else { o.words.push(a) }
+            }
+        }
+    }
+    o
+}
+
+priv fn millis(v: str) -> i64 fails { ctl.Refused } {
+    if ctl.text.number(v) is .Some(n) && n >= 1.0 && n <= 60000.0 && std.f64.floor(n) == n { return n.to_i64() }
+    fail wrong("--timeout-ms is 1 to 60000")
+}
+
+/// The words of a line: `"…"` is a JSON string, anything else ends at a space.
+pub fn words(line: str) -> Vec<str> fails { ctl.Refused } {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while (i < line.len()) {
+        let d = line.decode_char(i)
+        if ctl.text.is_space(d.c) {
+            i += d.len
+            continue
+        }
+        let end = quoted(line, i)
+        if end == 0 {
+            end = i
+            while (end < line.len() && !ctl.text.is_space(line.decode_char(end).c)) { end += line.decode_char(end).len }
+        }
+        let w = line[i..end].clone()
+        if w.starts_with("\"") {
+            let s: Option<str> = match ctl.json.parse(w) { .Some(v) => match v { .Str { value } => .Some(value.clone()), _ => .None }, .None => .None }
+            match s {
+                .Some(x) => out.push(x)
+                .None => fail ctl.Refused { code: "invalid_request", message: "a quoted word is not valid JSON", remedy: USAGE }
+            }
+        } else {
+            out.push(w)
+        }
+        i = end
+    }
+    out
+}
+
+/// Where the quoted word at `i` ends, or 0 when there is none.
+priv fn quoted(line: str, i: u64) -> u64 {
+    if line.byte(i) != 34 { return 0 }
+    let at = i + 1
+    while (at < line.len()) {
+        let b = line.byte(at)
+        if b == 34 { return at + 1 }
+        at += if b == 92 { 2u64 } else { 1u64 }
+    }
+    0
+}

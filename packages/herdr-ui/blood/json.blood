@@ -1,0 +1,292 @@
+/// JSON as JavaScript reads and writes it. Callers compare bytes, so number format and key order matter.
+namespace ctl.json
+
+/// `JSON.parse`, or `.None`. Bytes that are not UTF-8 become U+FFFD, as Node reads a file.
+pub fn parse(bytes: [u8]) -> Option<std.json.Value> {
+    let s = std.text.from_utf8_lossy(bytes)
+    let v = std.json.Value.parse(s) catch { std.json.Bad { .. } => return .None }
+    .Some(v)
+}
+
+/// `String(x)` for a number.
+pub fn num(x: f64) -> str {
+    if std.f64.is_nan(x) { return "NaN" }
+    if std.f64.is_infinite(x) { return if x < 0.0 { "-Infinity" } else { "Infinity" } }
+    if x == 0.0 { return "0" }
+    // Take the shortest digits that read back, then lay them out by the ECMAScript rules.
+    let raw = "$x"
+    let digits = std.text.Builder.with_capacity(24)
+    let point: i64 = -1
+    let exp: i64 = 0
+    let seen: i64 = 0
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b >= 48 && b <= 57 {
+            digits.push_byte(b)
+            seen += 1
+        } else if b == 46 {
+            point = seen
+        } else if b == 101 || b == 69 {
+            let tail = raw[i + 1..]
+            let from: u64 = if tail.starts_with("+") { 1 } else { 0 }
+            exp = std.num.parse_i64(tail[from..]) catch { _ => 0 }
+            break
+        }
+    }
+    if point < 0 { point = seen }
+    let all = digits.finish()
+    let lead: u64 = 0
+    while (lead < all.len() && all.byte(lead) == 48) { lead += 1 }
+    let end = all.len()
+    while (end > lead && all.byte(end - 1) == 48) { end -= 1 }
+    let d = all[lead..end]
+    let k = d.len().to_i64()
+    // The value is 0.d times ten to the power n.
+    let n = point + exp - lead.to_i64()
+    let body = if k <= n && n <= 21 {
+        "$d${zeros(n - k)}"
+    } else if n > 0 && n <= 21 {
+        "${d[..n.to_u64()]}.${d[n.to_u64()..]}"
+    } else if n > -6 && n <= 0 {
+        "0.${zeros(-n)}$d"
+    } else {
+        let e = n - 1
+        let sign = if e < 0 { "-" } else { "+" }
+        let size = if e < 0 { -e } else { e }
+        if k == 1 { "${d}e$sign$size" } else { "${d[..1]}.${d[1..]}e$sign$size" }
+    }
+    if x < 0.0 { "-$body" } else { body }
+}
+
+priv fn zeros(n: i64) -> str {
+    let out = std.text.Builder.with_capacity(24)
+    for _ in 0..n { out.push_byte(48) }
+    out.finish()
+}
+
+pub fn number_of(n: std.json.Number) -> f64 { std.num.parse_f64(n.text) catch { _ => std.f64.NAN } }
+
+/// The place of an array-index key, which JavaScript lists before all others.
+priv fn index_of(k: str) -> Option<u64> {
+    if k.is_empty() || k.len() > 10 || (k.len() > 1 && k.byte(0) == 48) { return .None }
+    let n: u64 = 0
+    for i in 0..k.len() {
+        let b = k.byte(i)
+        if b < 48 || b > 57 { return .None }
+        n = n * 10 + (b - 48).to_u64()
+    }
+    if n < 4294967295 { .Some(n) } else { .None }
+}
+
+/// Which members `JSON.stringify` writes, in its order. A repeated key keeps its first place and its last value.
+priv fn members(keys: view buf<str>) -> Vec<u64> {
+    let indexed: Vec<(u64, u64)> = []
+    let named: Vec<u64> = []
+    let at = std.Map.new<str, u64>()
+    for i in 0..keys.len() {
+        if at.contains(keys[i]) {
+            let slot = at.get(keys[i]) catch { _ => 0u64 }
+            // Bit 0 says which list; the rest is the place in it.
+            if slot & 1 == 1 { indexed[slot >> 1].1 = i } else { named[slot >> 1] = i }
+            continue
+        }
+        match index_of(keys[i]) {
+            .Some(n) => {
+                at.insert(keys[i].clone(), indexed.len() * 2 + 1)
+                indexed.push((n, i))
+            }
+            .None => {
+                at.insert(keys[i].clone(), named.len() * 2)
+                named.push(i)
+            }
+        }
+    }
+    indexed.sort_by { (a: (u64, u64), b: (u64, u64)) -> std.Ordering => a.0.cmp(b.0) }
+    let out: Vec<u64> = []
+    for x in indexed { out.push(x.1) }
+    for x in named { out.push(x) }
+    out
+}
+
+/// `JSON.stringify(v)`, appended.
+pub fn push(mut out: std.bytes.Bytes, v: view std.json.Value) {
+    match v {
+        .Null => out.push_str("null")
+        .Bool { value } => out.push_str(if value { "true" } else { "false" })
+        .Number { value } => {
+            let x = number_of(value)
+            if std.f64.is_finite(x) { out.push_str(num(x)) } else { out.push_str("null") }
+        }
+        .Str { value } => std.json.push_str(mut out, value)
+        .List { items } => {
+            out.push_byte(91)
+            for i in 0..items.len() {
+                if i > 0 { out.push_byte(44) }
+                push(mut out, items[i])
+            }
+            out.push_byte(93)
+        }
+        .Object { keys, values } => {
+            out.push_byte(123)
+            let first = true
+            for i in members(keys) {
+                if !first { out.push_byte(44) }
+                first = false
+                std.json.push_str(mut out, keys[i])
+                out.push_byte(58)
+                push(mut out, values[i])
+            }
+            out.push_byte(125)
+        }
+    }
+}
+
+pub fn text(v: view std.json.Value) -> str {
+    let out = std.bytes.Bytes.new()
+    push(mut out, v)
+    out.into_str_lossy()
+}
+
+/// The member `key`; the last one when it is repeated. `.None` when `v` is no object or lacks it.
+pub fn get(v: view std.json.Value, key: str) -> Option<view std.json.Value> {
+    match v {
+        .Object { keys, values } => {
+            let i = keys.len()
+            while (i > 0) {
+                i -= 1
+                if keys[i] == key { return .Some(values[i]) }
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+/// The member `key` when it is a string.
+pub fn str_at(v: view std.json.Value, key: str) -> Option<str> {
+    match get(v, key) {
+        .Some(x) => match x { .Str { value } => .Some(value.clone()), _ => .None }
+        .None => .None
+    }
+}
+
+pub fn num_at(v: view std.json.Value, key: str) -> Option<f64> {
+    match get(v, key) {
+        .Some(x) => match x { .Number { value } => .Some(number_of(value)), _ => .None }
+        .None => .None
+    }
+}
+
+/// The items of the array at `key`. `.None` when it is anything else.
+pub fn list_at(v: view std.json.Value, key: str) -> Option<view buf<std.json.Value>> {
+    match get(v, key) {
+        .Some(x) => match x { .List { items } => .Some(items), _ => .None }
+        .None => .None
+    }
+}
+
+pub fn truthy(v: view std.json.Value) -> bool {
+    match v {
+        .Null => false
+        .Bool { value } => value
+        .Number { value } => {
+            let x = number_of(value)
+            x != 0.0 && !std.f64.is_nan(x)
+        }
+        .Str { value } => !value.is_empty()
+        _ => true
+    }
+}
+
+pub fn truthy_at(v: view std.json.Value, key: str) -> bool {
+    match get(v, key) { .Some(x) => truthy(x), .None => false }
+}
+
+/// `String(v)`.
+pub fn string(v: view std.json.Value) -> str {
+    match v {
+        .Null => "null"
+        .Bool { value } => if value { "true" } else { "false" }
+        .Number { value } => num(number_of(value))
+        .Str { value } => value.clone()
+        .List { items } => {
+            let parts: Vec<str> = []
+            for i in 0..items.len() { parts.push(match items[i] { .Null => "", _ => string(items[i]) }) }
+            std.text.join(parts, ",")
+        }
+        .Object { .. } => "[object Object]"
+    }
+}
+
+/// `String(v ?? "")` for the member `key`.
+pub fn string_at(v: view std.json.Value, key: str) -> str {
+    match get(v, key) {
+        .Some(x) => match x { .Null => "", _ => string(x) }
+        .None => ""
+    }
+}
+
+/// Writes one compact JSON text by hand, in the order it is called.
+pub struct Out {
+    priv b: std.bytes.Bytes
+    priv comma: bool
+}
+
+pub fn out() -> Out { Out { b: std.bytes.Bytes.with_capacity(256), comma: false } }
+
+priv fn item(mut o: Out) {
+    if o.comma { o.b.push_byte(44) }
+    o.comma = true
+}
+
+pub fn Out.open(mut o: Out, c: str) {
+    item(mut o)
+    o.b.push_str(c)
+    o.comma = false
+}
+
+pub fn Out.close(mut o: Out, c: str) {
+    o.b.push_str(c)
+    o.comma = true
+}
+
+pub fn Out.key(mut o: Out, k: str) {
+    item(mut o)
+    std.json.push_str(mut o.b, k)
+    o.b.push_byte(58)
+    o.comma = false
+}
+
+pub fn Out.str(mut o: Out, s: str) {
+    item(mut o)
+    std.json.push_str(mut o.b, s)
+}
+
+/// `t` is already JSON.
+pub fn Out.raw(mut o: Out, t: str) {
+    item(mut o)
+    o.b.push_str(t)
+}
+
+pub fn Out.value(mut o: Out, v: view std.json.Value) {
+    item(mut o)
+    push(mut o.b, v)
+}
+
+pub fn Out.field(mut o: Out, k: str, s: str) {
+    o.key(k)
+    o.str(s)
+}
+
+pub fn Out.finish(move o: Out) -> str { o.b.into_str_lossy() }
+
+/// The first 24 hex digits of SHA-256 over the arguments as a JSON array. Both versions name files with it.
+pub fn hash(parts: [str]) -> str {
+    let o = out()
+    o.open("[")
+    for p in parts { o.str(p) }
+    o.close("]")
+    let t = o.finish()
+    let sum = std.crypto.sha256(t)
+    std.enc.hex_str(sum)[..24].clone()
+}

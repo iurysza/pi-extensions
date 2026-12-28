@@ -46,6 +46,17 @@ Other verbs: `here`, `actions [surface]`, `fill <@ref> <text>`, `do <status|ls|c
 
 `act` happens at most once, and `ok` means the new value read back. Pass `--request <id>` to make a retry safe. A ref belongs to the terminal that took the snapshot and to that exact state of the element. Refusals: `stale_ref`, `wrong_mount`, `occluded_by_overlay`, `pending`, `unsupported`, `outcome_unknown`. Exit 0 is success, 1 a refusal, 2 wrong usage.
 
+### The native version
+
+`blood/` holds the same command written in [Blood](https://blood-lang.org), with no Node to start. It shares its private folder with `herdr-ctl.mjs`, so either can go on where the other stopped.
+
+```sh
+scripts/build-herdr-ctl.sh                                  # writes blood/dist/herdr-ctl
+export HERDR_CTL_BIN="$PWD/blood/dist/herdr-ctl"            # Pi uses this one
+```
+
+Pi's `herdr_ui` tool takes `HERDR_CTL_BIN`, else a native `herdr-ctl` on `PATH`, else `herdr-ctl.mjs`. Set `HERDR_CTL_BIN` to the path of `herdr-ctl.mjs` to force the JavaScript version. How it works and where the two differ: `ai-artifacts/specs/2026-12-27-native-herdr-ctl.md`.
+
 ### Shots
 
 ```sh

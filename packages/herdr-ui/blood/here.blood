@@ -1,0 +1,103 @@
+/// Which terminal, space and tab this agent is in. The same rules as `resolveCaller` in `index.mjs`.
+namespace ctl.here
+
+priv const REOPEN: str = "Reopen or restart Pi inside the intended Herdr pane."
+priv const REMEDY: str = "run it inside a Herdr terminal"
+
+priv fn no(code: str, message: str) -> ctl.Refused { ctl.Refused { code: code.clone(), message: message.clone(), remedy: REMEDY } }
+
+/// `prefix`, then one or more characters from `0-9a-<last>`.
+priv fn is_id(s: str, prefix: str, last: u8) -> bool {
+    if !s.starts_with(prefix) || s.len() == prefix.len() { return false }
+    for i in prefix.len()..s.len() {
+        let b = s.byte(i)
+        if !((b >= 48 && b <= 57) || (b >= 97 && b <= last)) { return false }
+    }
+    true
+}
+
+priv fn is_pane(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !(b == 45 || b == 46 || b == 58 || ctl.text.is_name(s[i..i + 1])) { return false }
+    }
+    !s.is_empty()
+}
+
+/// The object a program printed, by the adapter's rules.
+priv fn object_of(r: ctl.app.Reply, program: str, first: str, label: str) -> std.json.Value fails { ctl.Refused } {
+    if !r.ok {
+        let gone = false
+        for w in ["not_found", "no terminal", "no running terminal"] { if r.out.contains(w) || r.err.contains(w) { gone = true } }
+        fail no(if gone { "not_found" } else { "command_failed" }, "$program $first failed; check that the CLI and selected server are available. $REOPEN")
+    }
+    let v = match ctl.json.parse(ctl.text.trim(r.out)) { .Some(v) => v, .None => fail no("invalid_response", "$label returned malformed JSON. $REOPEN") }
+    let bad = !(v is .Object { .. }) || ctl.json.truthy_at(v, "error") || (ctl.json.get(v, "ok") is .Some(x) && x is .Bool { value: false })
+    if bad { fail no("invalid_response", "$label returned an error or invalid object. $REOPEN") }
+    v
+}
+
+priv fn in_app(mut h: ctl.app.Host) -> str needs { ctl.World } fails { ctl.Refused } {
+    let terminal = h.vars.terminal.clone()
+    if !is_id(terminal, "t", 122) { fail no("stale_context", "Invalid app terminal context. $REOPEN") }
+    let folder = ctl.folder.absolute(h.vars.folder()?)
+    let t = ctl.app.ask(mut h, .Ls)?
+    let v = object_of(ctl.app.answer(mut h, t, .Ls)?, "herdr-app", "ls", "herdr-app")?
+    let spaces = match ctl.json.list_at(v, "spaces") { .Some(s) => s, .None => fail no("invalid_response", "App spaces are missing. $REOPEN") }
+    let found: u64 = 0
+    let remote = false
+    let (pane, space, tab) = ("", "", "")
+    for i in 0..spaces.len() {
+        let tabs = match ctl.json.list_at(spaces[i], "tabs") { .Some(x) => x, .None => fail no("invalid_response", "App space is malformed. $REOPEN") }
+        for j in 0..tabs.len() {
+            let all = match ctl.json.list_at(tabs[j], "terminals") { .Some(x) => x, .None => fail no("invalid_response", "App tab is malformed. $REOPEN") }
+            for k in 0..all.len() {
+                if ctl.json.str_at(all[k], "terminal") != .Some(terminal.clone()) { continue }
+                found += 1
+                remote = ctl.json.truthy_at(spaces[i], "machine")
+                pane = ctl.json.str_at(all[k], "pane") ?? ""
+                space = ctl.json.str_at(spaces[i], "id") ?? ""
+                tab = ctl.json.str_at(tabs[j], "id") ?? ""
+            }
+        }
+    }
+    if found != 1 { fail no("stale_context", "App terminal must map to exactly one pane; found $found. $REOPEN") }
+    if remote || !is_id(pane, "p", 102) || !is_id(space, "sp", 102) || !is_id(tab, "tb", 102) {
+        fail no("stale_context", "App caller has an unsupported remote or malformed pane mapping. $REOPEN")
+    }
+    said([("backend", "app"), ("terminal", terminal), ("pane", pane), ("space", space), ("tab", tab), ("appHome", folder)])
+}
+
+priv fn said(fields: Vec<(str, str)>) -> str {
+    let o = ctl.json.out()
+    o.open("{")
+    for f in fields { o.field(f.0, f.1) }
+    o.close("}")
+    o.finish()
+}
+
+priv fn env(k: str) -> str needs { std.sys.Env } { std.sys.Env.var(k) ?? "" }
+
+/// The caller, as JSON.
+pub fn caller(mut h: ctl.app.Host) -> str needs { ctl.World } fails { ctl.Refused } {
+    if h.vars.has_terminal { return in_app(mut h)? }
+    if env("HERDR_ENV") == "1" {
+        let want = env("HERDR_PANE_ID")
+        if !is_pane(want) { fail no("stale_context", "Legacy Herdr pane context is missing. $REOPEN") }
+        let program = env("HERDR_BIN_PATH")
+        if program.is_empty() { program = "herdr" }
+        let v = object_of(ctl.app.run(mut h, program, ["pane", "current"])?, program, "pane", "herdr")?
+        let pane = ""
+        let workspace = ""
+        if ctl.json.get(v, "result") is .Some(r) && ctl.json.get(r, "pane") is .Some(p) {
+            pane = ctl.json.str_at(p, "pane_id") ?? ""
+            workspace = ctl.json.str_at(p, "workspace_id") ?? ""
+        }
+        if pane != want || !is_pane(workspace) { fail no("stale_context", "Legacy Herdr caller is no longer live. $REOPEN") }
+        return said([("backend", "legacy"), ("pane", pane), ("workspace", workspace)])
+    }
+    if !env("REX_SESSION").is_empty() && !env("REX_BLOCK").is_empty() { return said([("backend", "rex"), ("session", env("REX_SESSION")), ("block", env("REX_BLOCK"))]) }
+    if !env("TMUX").is_empty() { return said([("backend", "tmux")]) }
+    if !env("CMUX_SOCKET_PATH").is_empty() { return said([("backend", "cmux")]) }
+    said([("backend", "none")])
+}

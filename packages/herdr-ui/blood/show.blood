@@ -1,0 +1,221 @@
+/// What a command prints: one JSON line, or text in a frame that nothing on screen can close.
+namespace ctl.show
+
+priv const MAX_TEXT: u64 = 6000
+
+pub enum Answer {
+    /// JSON as it stands: `here`, `do` and `--version`.
+    Json(str),
+    Snap(ctl.surface.Snapshot),
+    /// `now` is `.None` in a batch, and `.Some(.None)` when the surface could not be read afterwards.
+    Done { done: ctl.act.Done, now: Option<Option<ctl.surface.Snapshot>> },
+    Batch { results: Vec<Item> },
+}
+
+/// One result of a batch.
+pub enum Item { Good { answer: Answer }, Bad { why: ctl.Refused } }
+
+// ---- JSON ----
+
+priv fn strings(mut o: ctl.json.Out, k: str, all: [str]) {
+    o.key(k)
+    o.open("[")
+    for s in all { o.str(s) }
+    o.close("]")
+}
+
+pub fn put_snapshot(mut o: ctl.json.Out, s: ctl.surface.Snapshot) {
+    o.open("{")
+    o.field("surface", s.surface)
+    if s.space is .Some(v) {
+        o.key("space")
+        o.value(v)
+    }
+    if s.caller_space is .Some(c) { o.field("callerSpace", c) }
+    strings(mut o, "overlays", s.overlays)
+    if s.pending {
+        o.key("pending")
+        o.raw("true")
+    }
+    if !s.partial.is_empty() { strings(mut o, "partial", s.partial) }
+    o.field("info", s.info)
+    o.key("elements")
+    o.open("[")
+    for e in s.elements {
+        o.open("{")
+        if !e.ref_name.is_empty() { o.field("ref", e.ref_name) }
+        o.field("role", e.role)
+        o.field("label", e.label)
+        o.key("value")
+        o.value(e.value)
+        if e.count is .Some(c) {
+            o.key("count")
+            o.raw(c)
+        }
+        if e.detail is .Some(d) { o.field("detail", d) }
+        if e.cut {
+            o.key("cut")
+            o.raw("true")
+        }
+        if e.selected {
+            o.key("selected")
+            o.raw("true")
+        }
+        if !e.can.is_empty() { o.field("can", e.can) }
+        if !e.ref_name.is_empty() { o.field("mount", e.mount) }
+        o.close("}")
+    }
+    o.close("]")
+    o.close("}")
+}
+
+priv fn put_answer(mut o: ctl.json.Out, a: Answer) {
+    match a {
+        .Json(t) => o.raw(t)
+        .Snap(s) => put_snapshot(mut o, s)
+        .Done { done, now } => {
+            o.open("{")
+            o.field("ref", done.ref_name)
+            o.field("label", done.label)
+            o.key("value")
+            o.value(done.value)
+            if now is .Some(after) {
+                o.key("now")
+                match after { .Some(s) => put_snapshot(mut o, s), .None => o.raw("null") }
+            }
+            o.close("}")
+        }
+        .Batch { results } => {
+            o.open("{")
+            o.key("results")
+            o.open("[")
+            for r in results {
+                o.open("{")
+                o.key("ok")
+                match r {
+                    .Good { answer } => {
+                        o.raw("true")
+                        o.key("value")
+                        put_answer(mut o, answer)
+                    }
+                    .Bad { why } => {
+                        o.raw("false")
+                        put_error(mut o, why)
+                    }
+                }
+                o.close("}")
+            }
+            o.close("]")
+            o.close("}")
+        }
+    }
+}
+
+priv fn put_error(mut o: ctl.json.Out, e: ctl.Refused) {
+    o.key("error")
+    o.open("{")
+    o.field("code", e.code)
+    o.field("message", e.message)
+    if !e.remedy.is_empty() { o.field("remedy", e.remedy) }
+    o.close("}")
+}
+
+/// The one line `--json` prints. A batch that was refused has both an error and its results.
+pub fn envelope(error: Option<ctl.Refused>, value: Option<Answer>) -> str {
+    let o = ctl.json.out()
+    o.open("{")
+    o.key("version")
+    o.raw("1")
+    o.key("ok")
+    o.raw(if error.is_some() { "false" } else { "true" })
+    if error is .Some(e) { put_error(mut o, e) }
+    if value is .Some(a) {
+        o.key("value")
+        put_answer(mut o, a)
+    }
+    o.close("}")
+    o.finish()
+}
+
+// ---- Text ----
+
+/// What a value reads as beside its label. Empty when it is null.
+priv fn mark(v: std.json.Value) -> Option<str> {
+    match v { .Bool { value } => .Some(if value { "[x]" } else { "[ ]" }), _ => .None }
+}
+
+priv fn line_of(e: ctl.surface.Element) -> str {
+    let parts: Vec<str> = [if e.can.is_empty() { "-" } else { e.ref_name.clone() }]
+    if !e.role.is_empty() { parts.push(e.role.clone()) }
+    let m = mark(e.value)
+    if m is .Some(x) { parts.push(x.clone()) }
+    let name = match e.count { .Some(c) => "${e.label} ($c)", .None => e.label.clone() }
+    if !name.is_empty() { parts.push(name) }
+    if m is .None && !(e.value is .Null) {
+        let v = ctl.json.string(e.value)
+        if !v.is_empty() { parts.push("= $v") }
+    }
+    if e.detail is .Some(d) && !d.is_empty() { parts.push("· $d") }
+    if e.selected { parts.push("· selected") }
+    if e.cut { parts.push("· cut off on screen") }
+    std.text.join(parts, " ")
+}
+
+/// One element a line: `@e3 checkbox [ ] Leads only (2)`. A line with no ref can only be read.
+pub fn snapshot(s: ctl.surface.Snapshot, all: bool) -> str {
+    let heads: Vec<str> = [s.surface.clone()]
+    if !s.info.is_empty() { heads.push(s.info.clone()) }
+    if s.caller_space is .Some(c) {
+        let shown = match s.space { .Some(v) => ctl.json.string(v), .None => "undefined" }
+        heads.push("NOT YOUR SPACE: shows $shown, you are in $c")
+    }
+    if !s.overlays.is_empty() { heads.push("overlay open: ${ctl.text.label(std.text.join(s.overlays, ", "))}") }
+    if s.pending { heads.push("still loading") }
+    if !s.partial.is_empty() { heads.push("partial: ${std.text.join(s.partial, "; ")}") }
+    let head = std.text.join(heads, " | ")
+    let room = MAX_TEXT.to_i64() - ctl.text.len16(head).to_i64() - 60
+    let rows: Vec<str> = []
+    for e in s.elements {
+        let row = line_of(e)
+        room -= ctl.text.len16(row).to_i64() + 1
+        if room < 0 && !all { break }
+        rows.push(row)
+    }
+    // "3 of 8 listed" is the panel's own count, not a cut: say so, or it reads like one.
+    let left = s.elements.len() - rows.len()
+    if left > 0 { rows.push("… $left more: --all") } else if !s.pending && s.partial.is_empty() { head = "$head | complete" }
+    let lines: Vec<str> = [head]
+    for r in rows { lines.push(r.clone()) }
+    std.text.join(lines, "\n")
+}
+
+priv fn refusal(e: ctl.Refused) -> str { "error ${e.code}: ${ctl.text.clean(e.message, 300)}" }
+
+pub fn body(a: Answer, all: bool) -> str {
+    match a {
+        .Json(t) => ctl.text.clean(t, MAX_TEXT)
+        .Snap(s) => snapshot(s, all)
+        .Done { done, now } => {
+            let state = mark(done.value) ?? "= ${ctl.json.string(done.value)}"
+            let first = "${done.ref_name} $state ${done.label}"
+            match now {
+                .Some(after) => match after {
+                    .Some(s) => "$first\nnow: ${snapshot(s, all)}"
+                    .None => "$first\ndone, but the panel could not be read afterwards"
+                }
+                .None => first
+            }
+        }
+        .Batch { results } => {
+            let blocks: Vec<str> = []
+            for r in results { blocks.push(match r { .Good { answer } => body(answer, all), .Bad { why } => refusal(why) }) }
+            std.text.join(blocks, "\n")
+        }
+    }
+}
+
+pub fn frame(text: str) -> str { "<ui-data>\n$text\n</ui-data>" }
+
+pub fn error(e: ctl.Refused) -> str {
+    if e.remedy.is_empty() { refusal(e) } else { "${refusal(e)}\nremedy: ${e.remedy}" }
+}

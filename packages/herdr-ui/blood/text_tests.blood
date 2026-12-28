@@ -1,0 +1,32 @@
+namespace ctl.text
+
+test "coerces like Number()" {
+    let cases: Vec<(str, f64)> = [("1e3", 1000.0), (" 5 ", 5.0), ("", 0.0), ("0x10", 16.0), ("+5", 5.0), ("5.", 5.0), (".5", 0.5), ("-3", -3.0), ("0b11", 3.0)]
+    for c in cases { assert number(c.0) == .Some(c.1) }
+    for s in ["7d", ".", "1e", "1_0", "--1", "0xg", "e5", "+", "1.2.3"] { assert number(s) is .None }
+}
+
+test "redacts what the reference redacts" {
+    assert redact("t ghp_aaaaaaaaaaaa.") == "t [redacted]."
+    assert redact("ghp_aaaaaaaaaaa") == "ghp_aaaaaaaaaaa"
+    assert redact("xghp_aaaaaaaaaaaa") == "xghp_aaaaaaaaaaaa"
+    assert redact("xoxs-aaaaaaaaaaaa") == "[redacted]"
+    assert redact("AKIAABCDEFGHIJKLMNOP") == "[redacted]"
+    assert redact("AKIAABCDEFGHIJKLMNOPQ") == "AKIAABCDEFGHIJKLMNOPQ"
+    assert redact("eyJaaaaaaaaaa.bbbbbbbbbb.c d") == "[redacted] d"
+    assert redact("Bearer  abcdefghijkl x") == "[redacted] x"
+    assert redact("Bearer abcdefghijk") == "Bearer abcdefghijk"
+}
+
+test "cleans to one bounded line" {
+    assert clean("a\u{202e}b\u{200b}c", 120) == "a b c"
+    assert clean(" \n<x>\t y ", 120) == "‹x› y"
+    assert clean("abcdef", 6) == "abcdef"
+    assert clean("abcdefg", 6) == "abcde…"
+    assert clean("ab de fg", 4) == "ab …"
+    assert clean("👑👑👑👑", 3) == "👑👑…"
+}
+
+test "encodes as encodeURIComponent" {
+    assert encode_uri("a b/é~'()*!{}") == "a%20b%2F%C3%A9~'()*!%7B%7D"
+}

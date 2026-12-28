@@ -5,49 +5,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { deflateSync, crc32 } from 'node:zlib';
 import { createShotBridge } from '../pi-shot-bridge.mjs';
 import { captureRegionShot, cropToBmp, decodePng, isLiveHome, jpegSize } from '../shot.mjs';
+import { PANEL, SIDE, WORK, png, windowPng } from './window-png.mjs';
 
 const ROOT = realpathSync(mkdtempSync(join(tmpdir(), 'shot-test-')));
 process.env.TMPDIR = ROOT;
 after(() => rmSync(ROOT, { recursive: true, force: true }));
+/** `HERDR_CTL_TEST_BIN` puts another program through the same command line cases. */
+const CTL = process.env.HERDR_CTL_TEST_BIN ? [process.env.HERDR_CTL_TEST_BIN] : [process.execPath, fileURLToPath(new URL('../herdr-ctl.mjs', import.meta.url))];
 const SHOTS = join(ROOT, `herdr-shots-${process.getuid()}`);
-
-const SIDE = [10, 20, 30], WORK = [60, 70, 80], PANEL = [110, 120, 130], LINE = [200, 201, 202];
-
-/** A PNG painted from [endX, colour] bands, using every filter type in turn. */
-function png(width, height, bands, bpp = 4) {
-  const line = Buffer.alloc(width * bpp, 255);
-  for (let x = 0; x < width; x++) line.set(bands.find(([end]) => x < end)[1], x * bpp);
-  const rows = [];
-  for (let y = 0; y < height; y++) {
-    const type = y % 5, out = Buffer.alloc(line.length + 1);
-    out[0] = type;
-    for (let i = 0; i < line.length; i++) {
-      const a = i >= bpp ? line[i - bpp] : 0, b = y ? line[i] : 0, c = y && i >= bpp ? line[i - bpp] : 0;
-      const pa = Math.abs(b - c), pb = Math.abs(a - c), pc = Math.abs(a + b - 2 * c);
-      out[i + 1] = line[i] - [0, a, b, (a + b) >> 1, pa <= pb && pa <= pc ? a : pb <= pc ? b : c][type];
-    }
-    rows.push(out);
-  }
-  const chunk = (name, data) => {
-    const body = Buffer.concat([Buffer.from(name), data]), out = Buffer.alloc(body.length + 8);
-    out.writeUInt32BE(data.length, 0); body.copy(out, 4); out.writeUInt32BE(crc32(body), body.length + 4);
-    return out;
-  };
-  const head = Buffer.alloc(13);
-  head.writeUInt32BE(width, 0); head.writeUInt32BE(height, 4); head[8] = 8; head[9] = bpp === 4 ? 6 : 2;
-  return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', head), chunk('IDAT', deflateSync(Buffer.concat(rows))), chunk('IEND', Buffer.alloc(0))]);
-}
-
-/** The window as Herdr would draw it: sidebar | work | panel, 1440 wide. */
-function windowPng({ scale = 2, zoom = 1, side = 256, panel = 540, height = 20 } = {}) {
-  const dev = (n) => Math.round(n * scale * zoom), W = 1440 * scale, line = dev(1), s = dev(side);
-  const bands = [[s, SIDE], [s + line, LINE]];
-  if (panel) bands.push([W - dev(panel) - line, WORK], [W - dev(panel), LINE], [W, PANEL]); else bands.push([W, WORK]);
-  return png(W, height, bands);
-}
 
 const FAKE = join(ROOT, 'herdr-app');
 writeFileSync(FAKE, `#!${process.execPath}
@@ -172,7 +139,7 @@ test('a toast does not refuse a shot, before or during it, and hides no real ove
 test('herdr-ctl shot answers in the bench contract, and --with-snap uses its own snapshots', { skip: process.platform !== 'darwin' }, async () => {
   const d = demo(), inbox = { mount: 'aaaaaa', born: '1', label: 'Leads only', on: false }, out = join(d.home, 'side.jpg');
   d.put('state.json', inbox);
-  const cli = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL('../herdr-ctl.mjs', import.meta.url)), ...args], { env: d.env, encoding: 'utf8' });
+  const cli = (...args) => spawnSync(CTL[0], [...CTL.slice(1), ...args], { env: d.env, encoding: 'utf8' });
   const json = (...args) => JSON.parse(cli(...args, '--json').stdout);
 
   const plain = json('shot', 'sidebar', '--out', out);

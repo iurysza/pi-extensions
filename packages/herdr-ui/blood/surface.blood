@@ -1,0 +1,301 @@
+/// What a surface says it shows. Its mods answer for themselves, through files in a private folder.
+namespace ctl.surface
+
+priv const ROUND_MS: i64 = 1000
+priv const LOADING_MS: i64 = 4000
+priv const FRONT_MS: i64 = 400
+priv const GRACE_MS: i64 = 25
+priv const AGAIN_MS: i64 = 100
+priv const LOOK_NS: u64 = 2000000
+
+pub struct Element {
+    /// Empty for a Pilot skill, which has no ref and no mount.
+    pub ref_name: str
+    pub role: str
+    pub label: str
+    pub value: std.json.Value
+    pub count: Option<str>
+    /// JSON shows an empty one only for a Pilot skill.
+    pub detail: Option<str>
+    pub cut: bool
+    pub selected: bool
+    pub can: str
+    pub mount: str
+    /// The mod's own name for it. Never printed.
+    pub key: str
+}
+
+pub struct Snapshot {
+    pub surface: str
+    /// `.None` when Herdr did not say.
+    pub space: Option<std.json.Value>
+    pub caller_space: Option<str>
+    pub overlays: Vec<str>
+    pub pending: bool
+    pub partial: Vec<str>
+    pub info: str
+    pub elements: Vec<Element>
+}
+
+/// One mod's answer.
+priv struct Said {
+    mod: str
+    /// Not what the protocol says (D4).
+    bad: bool
+    mount: str
+    born: str
+    pending: bool
+    error: str
+    info: str
+    front: str
+    needs: Vec<str>
+    elements: Vec<Row>
+}
+
+priv struct Row { key: str, rev: str, element: Element }
+
+/// The mods that answer for a surface. The first is its main one.
+priv fn mods_of(surface: str) -> Option<Vec<str>> {
+    match surface {
+        "inbox" => .Some(["t3-inbox", "t3-chrome"])
+        "project" => .Some(["t3-project"])
+        "panel" => .Some(["t3-tabs"])
+        "chats" => .Some(["chats"])
+        _ => .None
+    }
+}
+
+priv fn scalar(v: view std.json.Value) -> Option<std.json.Value> {
+    match v {
+        .Str { value } => .Some(std.json.Value.Str { value: ctl.text.label(value) })
+        .Null | .Bool { .. } | .Number { .. } => .Some(v.to_owned())
+        _ => .None
+    }
+}
+
+priv fn row(v: view std.json.Value, mount: str) -> Option<Row> {
+    let key = ctl.json.str_at(v, "key")?
+    let rev = ctl.json.str_at(v, "rev")?
+    let value = scalar(ctl.json.get(v, "value")?)?
+    let count: Option<str> = .None
+    if ctl.json.get(v, "count") is .Some(_) { count = .Some(ctl.json.num(ctl.json.num_at(v, "count")?)) }
+    let can = ""
+    if ctl.json.truthy_at(v, "can") { can = ctl.json.str_at(v, "can")? }
+    let element = Element {
+        ref_name: "", role: ctl.text.clean(ctl.json.string_at(v, "role"), 20), label: ctl.text.label(ctl.json.string_at(v, "label")), value: value, count: count
+        detail: if ctl.json.truthy_at(v, "detail") { .Some(ctl.text.label(ctl.json.string_at(v, "detail"))) } else { .None }
+        cut: ctl.json.truthy_at(v, "cut"), selected: ctl.json.truthy_at(v, "selected"), can: can, mount: mount.clone(), key: key.clone()
+    }
+    .Some(Row { key: key, rev: rev, element: element })
+}
+
+priv fn words(v: std.json.Value, k: str) -> str { if ctl.json.truthy_at(v, k) { ctl.json.string_at(v, k) } else { "" } }
+
+/// `.None` for a file that is not an answer, or not whole yet.
+priv fn said(v: std.json.Value) -> Option<Said> {
+    if !(ctl.json.num_at(v, "v") is .Some(n) && n == 1.0) { return .None }
+    let mod = ctl.json.str_at(v, "mod")?
+    let out = Said {
+        mod: mod, bad: true, mount: ctl.json.str_at(v, "mount") ?? "", born: "", pending: ctl.json.truthy_at(v, "pending"), error: words(v, "error")
+        info: words(v, "info"), front: ctl.json.str_at(v, "front") ?? "", needs: [], elements: []
+    }
+    if ctl.json.list_at(v, "needs") is .Some(all) {
+        for i in 0..all.len() { out.needs.push(ctl.json.string(all[i])) }
+    }
+    let born = match ctl.json.str_at(v, "born") { .Some(b) => b, .None => return .Some(out) }
+    out.born = born
+    if out.mount.is_empty() { return .Some(out) }
+    match ctl.json.list_at(v, "elements") {
+        .Some(all) => for i in 0..all.len() {
+            match row(all[i], out.mount) {
+                .Some(r) => out.elements.push(r)
+                .None => {
+                    out.elements.clear()
+                    return .Some(out)
+                }
+            }
+        }
+        .None => return .Some(out)
+    }
+    out.bad = false
+    .Some(out)
+}
+
+/// The reads that run beside a round. Nothing else is worth waiting for once one of them failed.
+@derive(Copy)
+priv struct Side { status: ctl.app.Ticket, tree: ctl.app.Ticket }
+
+priv fn lost(h: ctl.app.Host, side: Option<Side>) -> bool {
+    match side { .Some(s) => h.has_failed(s.status) || h.has_failed(s.tree), .None => false }
+}
+
+/// One round: asks each mod, and hears those that show. A hidden copy hears no command, so silence means not showing.
+priv fn round(mut h: ctl.app.Host, dir: str, mods: [str], side: Option<Side>, ms: i64) -> Vec<Said> needs { ctl.World } fails { ctl.Refused } {
+    let folder = "$dir/s-${ctl.folder.random(8)?}"
+    std.sys.Fs.create_dir_mode(folder, 0o700) catch { e => fail ctl.from_io(e) }
+    defer ctl.folder.remove(folder)
+    let end = ctl.folder.now_ms() + ms
+    let sends: Vec<ctl.app.Ticket> = []
+    let waiting: Vec<str> = []
+    for m in mods {
+        let target = match ctl.app.mod_name(m) { .Some(t) => t, .None => continue }
+        sends.push(ctl.app.start(mut h, .Ui { target: target, body: .Snap { dir: folder.clone() } })?)
+        waiting.push(m.clone())
+    }
+    let heard: Vec<Said> = []
+    let seen: Vec<str> = []
+    let last: i64 = 0
+    while (true) {
+        let sending = false
+        for i in 0..sends.len() {
+            if !h.is_done(sends[i]) { sending = true }
+            if h.has_failed(sends[i]) { waiting.retain { m => m != mods[i] } }
+        }
+        let now = ctl.folder.now_ms()
+        if now < end {
+            for f in ctl.folder.names(folder) {
+                if !f.ends_with(".json") || seen.contains(f) { continue }
+                let r: Option<Said> = match ctl.folder.read_json("$folder/$f") { .Some(v) => said(v), .None => .None }
+                if r is .Some(x) {
+                    seen.push(f.clone())
+                    last = now
+                    waiting.retain { m => m != x.mod }
+                    // The main mod says who else has a part; the rest needn't be waited for.
+                    if x.mod == mods[0] { waiting.retain { m => x.needs.contains(m) } }
+                    heard.push(x.clone())
+                }
+            }
+        }
+        let over = now >= end || (waiting.is_empty() && now - last >= GRACE_MS)
+        if lost(h, side) || (over && !sending) { break }
+        h.rest(LOOK_NS)?
+    }
+    for t in sends { h.drop_call(t) }
+    // By mod, then by arrival.
+    let out: Vec<Said> = []
+    for m in mods { for r in heard { if r.mod == m { out.push(r.clone()) } } }
+    out
+}
+
+/// Asks again while a mod says it is still loading, so an empty page isn't taken for the answer.
+priv fn settled(mut h: ctl.app.Host, dir: str, mods: [str], side: Option<Side>, timeout: Option<i64>, wait: i64) -> Vec<Said> needs { ctl.World } fails { ctl.Refused } {
+    let end = ctl.folder.now_ms() + (timeout ?? LOADING_MS)
+    let one = std.num.min(timeout ?? wait, wait)
+    while (true) {
+        let all = round(mut h, dir, mods, side, one)?
+        let pending = false
+        for r in all { if r.pending { pending = true } }
+        if !pending || ctl.folder.now_ms() + AGAIN_MS >= end || lost(h, side) { return all }
+        let until = ctl.folder.now_ms() + AGAIN_MS
+        while (ctl.folder.now_ms() < until) { h.rest(LOOK_NS)? }
+    }
+    []
+}
+
+/// The space that holds this caller's terminal.
+priv fn space_of(tree: std.json.Value, terminal: str) -> Option<str> {
+    let spaces = ctl.json.list_at(tree, "spaces")?
+    for i in 0..spaces.len() {
+        if ctl.json.list_at(spaces[i], "tabs") is .Some(tabs) {
+            for j in 0..tabs.len() {
+                if ctl.json.list_at(tabs[j], "terminals") is .Some(ts) {
+                    for k in 0..ts.len() {
+                        if ctl.json.str_at(ts[k], "terminal") is .Some(t) && t == terminal { return ctl.json.str_at(spaces[i], "id") }
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+/// Reads a surface. `page` also asks the page in front of the panel.
+pub fn snap(mut h: ctl.app.Host, dir: str, surface: str, timeout: Option<i64>, page: bool) -> Snapshot needs { ctl.World } fails { ctl.Refused } {
+    if surface == "pilot" { return ctl.pilot.skills(mut h)? }
+    let mods = match mods_of(surface) {
+        .Some(m) => m
+        .None => fail ctl.Refused { code: "unsupported", message: "no surface called ${ctl.text.label(surface)}", remedy: "herdr-ctl snap inbox|project|panel|chats|pilot" }
+    }
+    let status_call = ctl.app.ask(mut h, .Status)?
+    let tree_call = ctl.app.ask(mut h, .Ls)?
+    let all = settled(mut h, dir, mods, .Some(Side { status: status_call, tree: tree_call }), timeout, ROUND_MS)?
+    // Status first, then ls: which error shows does not depend on which came first (D10).
+    let status = ctl.app.take(mut h, status_call, .Status)?
+    let tree = ctl.app.take(mut h, tree_call, .Ls)?
+    let overlays = ctl.app.covering(status)?
+
+    let told: Vec<Said> = []
+    let needs: Vec<str> = []
+    let front = ""
+    for r in all {
+        if r.mod != mods[0] { continue }
+        if r.bad { fail ctl.Refused { code: "unsupported", message: "${r.mod} gave a malformed answer" } }
+        for m in r.needs { if !needs.contains(m) { needs.push(m.clone()) } }
+        if front.is_empty() && ctl.text.is_name(r.front) { front = r.front.clone() }
+        told.push(r.clone())
+    }
+    if told.is_empty() {
+        let remedy = if surface == "project" || surface == "chats" { "herdr-ctl open $surface" } else { "ask the person to show it" }
+        fail ctl.Refused { code: "unsupported", message: "$surface isn't showing", remedy: remedy }
+    }
+    for r in all { if r.mod != mods[0] && needs.contains(r.mod) { told.push(r.clone()) } }
+    // The page in front answers for itself. Not every mod does, so silence is short and no error.
+    if page && surface == "panel" && !front.is_empty() {
+        for r in settled(mut h, dir, [front], .None, timeout, FRONT_MS)? { told.push(r.clone()) }
+    }
+
+    let targets: Vec<ctl.app.Target> = []
+    let elements: Vec<Element> = []
+    let partial: Vec<str> = []
+    let infos: Vec<str> = []
+    let pending = false
+    for r in told {
+        if r.pending { pending = true }
+        if !r.info.is_empty() { infos.push(r.info.clone()) }
+        if !r.error.is_empty() { partial.push("${r.mod}: ${ctl.text.label(r.error)}") }
+        if r.bad { partial.push("${r.mod} gave a malformed answer") }
+        for x in r.elements {
+            targets.push(ctl.app.Target { surface: surface.clone(), mod: r.mod.clone(), mount: r.mount.clone(), born: r.born.clone(), key: x.key.clone(), rev: x.rev.clone() })
+            elements.push(x.element.clone())
+        }
+    }
+    for m in needs {
+        let there = false
+        for r in told { if r.mod == m { there = true } }
+        if !there { partial.push("$m did not answer") }
+    }
+    let names = ctl.refs.name(mut h, dir, targets)?
+    for i in 0..names.len() { elements[i].ref_name = names[i].clone() }
+
+    let space: Option<std.json.Value> = match ctl.json.get(status, "space") { .Some(v) => .Some(v.to_owned()), .None => .None }
+    let caller: Option<str> = .None
+    if h.vars.has_terminal && space_of(tree, h.vars.terminal) is .Some(id) && ctl.json.str_at(status, "space") != .Some(id.clone()) { caller = .Some(id.clone()) }
+    Snapshot {
+        surface: surface.clone(), space: space, caller_space: caller, overlays: overlays, pending: pending, partial: partial
+        info: ctl.text.clean(std.text.join(infos, " · "), 200), elements: elements
+    }
+}
+
+/// Only what can be acted on.
+pub fn actions(s: Snapshot) -> Snapshot {
+    let kept: Vec<Element> = []
+    for e in s.elements { if !e.can.is_empty() { kept.push(e.clone()) } }
+    Snapshot { elements: kept, ..s.clone() }
+}
+
+/// The ref of the panel's own control for a page.
+pub fn page_ref(mut h: ctl.app.Host, dir: str, page: str, timeout: Option<i64>) -> str needs { ctl.World } fails { ctl.Refused } {
+    let s = snap(mut h, dir, "panel", timeout, false)?
+    for e in s.elements { if e.key == "page:$page" { return e.ref_name.clone() } }
+    fail ctl.Refused { code: "unsupported", message: "no page called ${ctl.text.label(page)} here", remedy: "herdr-ctl snap panel" }
+}
+
+/// The snapshot that goes with a shot of a region. The panel says which page it shows, so a hidden Project isn't waited for.
+pub fn of_region(mut h: ctl.app.Host, dir: str, area: str) -> Snapshot needs { ctl.World } fails { ctl.Refused } {
+    if area == "sidebar" { return snap(mut h, dir, "inbox", .None, true)? }
+    let panel = snap(mut h, dir, "panel", .None, true)?
+    for e in panel.elements {
+        if e.label == "project" && e.value is .Bool { value: true } { return snap(mut h, dir, "project", .None, true)? }
+    }
+    panel
+}

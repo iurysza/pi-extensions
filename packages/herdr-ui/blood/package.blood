@@ -1,0 +1,8 @@
+/// `herdr-ctl`: read what Herdr's panels say they show, and flip the switches they offer.
+/// libc is linked for the caller's uid and the account's home folder, which `std` does not give.
+Package {
+    name: "ctl"
+    entry: "ctl.main.main"
+    toolchain: "0.0.23"
+    ffi: Ffi { symbols: ["getuid", "getpwuid_r", "strlcpy"] }
+}

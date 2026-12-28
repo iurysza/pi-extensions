@@ -1,0 +1,168 @@
+/// `herdr-ctl`: read what Herdr's panels say they show, and flip the switches they offer, without the keyboard or the screen.
+/// Everything is printed to stdout, refusals too. Exit codes: 0 done, 1 refused, 2 wrong arguments, 128 and the signal when stopped.
+namespace ctl.main
+
+pub const RELEASE: str = "0.1.0"
+/// How long the read after an act may take.
+priv const AFTER_MS: i64 = 600
+
+/// What is printed, and the exit code.
+pub struct End { pub text: str, pub code: u8 }
+
+pub fn code_of(e: ctl.Refused) -> u8 { if e.code == "invalid_request" { 2 } else { 1 } }
+
+priv fn count(words: [str], min: u64, max: u64) fails { ctl.Refused } {
+    let n = words.len - 1
+    if n < min || n > max { fail ctl.args.wrong("wrong arguments for ${ctl.text.label(words[0])}") }
+}
+
+priv fn shown(mut h: ctl.app.Host, dir: str, done: ctl.act.Done, o: ctl.act.Options, batch: bool) -> ctl.show.Answer needs { ctl.World } {
+    // A batch says what it wants read; one command alone shows what it left.
+    if batch { return .Done { done: done.clone(), now: .None } }
+    let ms = std.num.min(o.timeout ?? AFTER_MS, AFTER_MS)
+    // The act is confirmed: a read that fails says so and changes nothing else.
+    let now: Option<ctl.surface.Snapshot> = try { .Some(ctl.surface.snap(mut h, dir, done.surface, .Some(ms), true)?) } catch { _ => .None }
+    .Done { done: done.clone(), now: .Some(now) }
+}
+
+priv fn command(mut h: ctl.app.Host, dir: str, a: ctl.args.Args, batch: bool) -> ctl.show.Answer needs { ctl.World } fails { ctl.Refused } {
+    let w = a.words.view_of()
+    if w.len == 0 { fail ctl.args.wrong("no command") }
+    let o = a.options
+    match w[0] {
+        "here" => {
+            count(w, 0, 0)?
+            .Json(ctl.here.caller(mut h)?)
+        }
+        "snap" | "actions" => {
+            count(w, 0, 1)?
+            let s = ctl.surface.snap(mut h, dir, if w.len > 1 { w[1].clone() } else { "inbox" }, o.timeout, true)?
+            .Snap(if w[0] == "actions" { ctl.surface.actions(s) } else { s })
+        }
+        "act" => {
+            count(w, 1, 2)?
+            let change: ctl.app.Change = if w.len == 2 { .Toggle } else {
+                match w[2] {
+                    "on" | "true" => .Set { on: true }
+                    "off" | "false" => .Set { on: false }
+                    _ => fail ctl.args.wrong("a value is on or off")
+                }
+            }
+            let done = ctl.act.act(mut h, dir, w[1], change, o)?
+            shown(mut h, dir, done, o, batch)
+        }
+        "fill" => {
+            count(w, 2, 2)?
+            let done = ctl.act.act(mut h, dir, w[1], .Fill { text: w[2].clone() }, o)?
+            shown(mut h, dir, done, o, batch)
+        }
+        "open" => {
+            count(w, 1, 1)?
+            let at = ctl.surface.page_ref(mut h, dir, w[1], o.timeout)?
+            let done = ctl.act.act(mut h, dir, at, .Set { on: true }, o)?
+            shown(mut h, dir, done, o, batch)
+        }
+        "do" => {
+            count(w, 1, 1)?
+            // Everything else moves focus, types, ends something or can't be undone.
+            let verb: ctl.app.Verb = match w[1] {
+                "status" => .Status
+                "ls" => .Ls
+                "commands" => .Commands
+                _ => fail ctl.Refused { code: "unsupported", message: "${ctl.text.label(w[1])} is off: it could move focus, type, or end something", remedy: "herdr-ctl do status|ls|commands" }
+            }
+            .Json(ctl.json.text(ctl.app.read(mut h, verb)?))
+        }
+        _ => fail ctl.args.wrong(if w[0].is_empty() { "no command" } else { "no command called ${ctl.text.label(w[0])}" })
+    }
+}
+
+priv fn stdin_text() -> str needs { std.sys.Stdio } fails { ctl.Refused } {
+    let b = std.sys.Stdio.read_all_bytes(67108864) catch { e => fail ctl.from_io(e) }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+/// Stops at the first refusal: what follows was meant for the state it would have left.
+priv fn batch(mut h: ctl.app.Host, dir: str, text: str) -> Vec<ctl.show.Item> needs { ctl.World } fails { ctl.Refused } {
+    let out: Vec<ctl.show.Item> = []
+    for line in text.split("\n") {
+        if ctl.text.trim(line).is_empty() { continue }
+        let one: Result<ctl.show.Answer, ctl.Refused> = try {
+            let words = ctl.args.words(line)?
+            let a = ctl.args.parse(words, false)?
+            command(mut h, dir, a, true)?
+        }
+        match move one {
+            .Ok(x) => out.push(.Good { answer: x })
+            .Err(e) => {
+                if e.code == ctl.STOPPED { fail e }
+                out.push(.Bad { why: e })
+                break
+            }
+        }
+    }
+    out
+}
+
+priv fn work(mut h: ctl.app.Host, a: ctl.args.Args, input: str) -> End needs { ctl.World } fails { ctl.Refused } {
+    let dir = ctl.folder.private("herdr-ctl")?
+    ctl.folder.prune(dir)
+    if !a.words.is_empty() && a.words[0] == "batch" {
+        let results = batch(mut h, dir, input)?
+        let bad: Option<ctl.Refused> = .None
+        for r in results { if r is .Bad { why } { bad = .Some(why.clone()) } }
+        let code: u8 = match bad { .Some(e) => code_of(e), .None => 0 }
+        let answer = ctl.show.Answer.Batch { results: results }
+        return End { text: if a.json { ctl.show.envelope(bad, .Some(answer)) } else { ctl.show.frame(ctl.show.body(answer, a.all)) }, code: code }
+    }
+    let answer = command(mut h, dir, a, false)?
+    End { text: if a.json { ctl.show.envelope(.None, .Some(answer)) } else { ctl.show.frame(ctl.show.body(answer, a.all)) }, code: 0 }
+}
+
+pub fn refused(e: ctl.Refused, json: bool) -> End {
+    End { text: if json { ctl.show.envelope(.Some(e.clone()), .None) } else { ctl.show.error(e) }, code: code_of(e) }
+}
+
+priv fn version(json: bool) -> End {
+    if !json { return End { text: "herdr-ctl $RELEASE (blood, contract 1)", code: 0 } }
+    End { text: ctl.show.envelope(.None, .Some(.Json("{\"engine\":\"blood\",\"release\":\"$RELEASE\",\"contract\":1}"))), code: 0 }
+}
+
+priv fn run(argv: [str]) -> End needs { ctl.World, std.sys.Stdio } {
+    let json = false
+    let verb = ""
+    for a in argv {
+        if a == "--json" { json = true } else if verb.is_empty() { verb = a.clone() }
+    }
+    let shot = verb == "shot"
+    let a = ctl.args.Args { options: ctl.act.Options {}, words: [] }
+    if shot {
+        for x in argv { if x == "--help" { return End { text: ctl.args.USAGE, code: 0 } } }
+    } else {
+        a = ctl.args.parse(argv, true) catch { e => return refused(e, json) }
+        json = a.json
+        if a.version { return version(json) }
+        let none = a.words.is_empty() && !json
+        if a.help || none || (!a.words.is_empty() && a.words[0] == "help") { return End { text: ctl.args.USAGE, code: if none && !a.help { 2 } else { 0 } } }
+    }
+    // Read before signals are watched: a wait for stdin has nothing to clean up, so a signal just ends it.
+    let input = ""
+    if !a.words.is_empty() && a.words[0] == "batch" {
+        if a.words.len() > 1 { return refused(ctl.args.wrong("batch reads its commands from stdin"), json) }
+        input = stdin_text() catch { e => return refused(e, json) }
+    }
+    let h = ctl.app.open_host(ctl.app.vars()) catch { e => return refused(ctl.from_io(e), json) }
+    let end = try { if shot { ctl.shot.command(mut h, argv, json)? } else { work(mut h, a, input)? } } catch {
+        // Stopped with nothing to report: only the exit code says so.
+        e => if e.code == ctl.STOPPED { End { text: "", code: 1 } } else { refused(e, json) }
+    }
+    if h.stopped != 0 { end.code = (128 + h.stopped).to_u8() }
+    ctl.app.close_host(move h)
+    end
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let end = provide { std.os.Libc, ctl.os.Native } { run(std.os.args()) }
+    if !end.text.is_empty() { std.sys.Stdio.write_out_no_sigpipe("${end.text}\n") catch { std.sys.IoError { .. } => return 1 } }
+    end.code
+}

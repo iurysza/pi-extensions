@@ -1,0 +1,111 @@
+/// One change to one control. It happens at most once, and `Done` means the new value was read back.
+namespace ctl.act
+
+priv const LIMIT_MS: i64 = 2000
+priv const LOOK_NS: u64 = 2000000
+/// How long a wrong copy's "not mine" waits for the right copy to claim it.
+priv const OTHER_MS: i64 = 60
+
+pub struct Options {
+    pub mount: Option<str> = .None
+    pub request: Option<str> = .None
+    pub timeout: Option<i64> = .None
+}
+
+pub struct Done {
+    pub ref_name: str
+    pub label: str
+    pub value: std.json.Value
+    /// Where to look afterwards. Never printed.
+    pub surface: str
+}
+
+priv fn asked_of(name: str, change: ctl.app.Change) -> str {
+    let o = ctl.json.out()
+    o.open("{")
+    o.field("ref", name)
+    ctl.app.push_change(mut o, change)
+    o.close("}")
+    o.finish()
+}
+
+pub fn act(mut h: ctl.app.Host, dir: str, name: str, change: ctl.app.Change, options: Options) -> Done needs { ctl.World } fails { ctl.Refused } {
+    let t = match ctl.refs.find(dir, h.vars, name) {
+        .Some(t) => t
+        .None => fail ctl.Refused { code: "stale_ref", message: "${ctl.text.clean(name, 20)} isn't a ref from this terminal", remedy: "herdr-ctl snap" }
+    }
+    let again = ctl.text.trim("herdr-ctl snap ${t.surface}")
+    if options.mount is .Some(m) && m != t.mount { fail ctl.Refused { code: "wrong_mount", message: "$name is on ${t.mount}", remedy: again } }
+    let over = ctl.app.covering(ctl.app.read(mut h, .Status)?)?
+    if !over.is_empty() { fail ctl.Refused { code: "occluded_by_overlay", message: "${ctl.text.label(std.text.join(over, ", "))} is open over it", remedy: "wait for the person to close it" } }
+
+    let id = match options.request { .Some(r) => ctl.json.hash([ctl.refs.owner(h.vars), r.clone()]), .None => ctl.folder.random(8)? }
+    let folder = "$dir/a-$id"
+    let claim = "$folder/claim"
+    let what = asked_of(name, change)
+    let first = true
+    std.sys.Fs.create_dir_mode(folder, 0o700) catch {
+        e => {
+            if !(e.kind is .Exists) { fail ctl.from_io(e) }
+            first = false
+        }
+    }
+    let ms = options.timeout ?? LIMIT_MS
+    let end = ctl.folder.now_ms() + ms
+    let send: Option<ctl.app.Ticket> = .None
+    if first {
+        let target = match ctl.app.mod_name(t.mod) { .Some(m) => m, .None => fail ctl.Refused { code: "stale_ref", message: "${ctl.text.label(t.mod)} is gone", remedy: again } }
+        let _ = ctl.folder.create("$folder/request", what)?
+        // The send ends with the act (D7).
+        send = .Some(ctl.app.start_within(mut h, .Ui { target: target, body: .Act { dir: folder.clone(), target: t.clone(), exp: end, change: change.clone() } }, ms.to_u64() * 1000000)?)
+    } else if ctl.folder.read_json("$folder/request") is .Some(asked) && ctl.json.text(asked) != what {
+        // The same request again gets the first one's answer; it is never sent twice.
+        fail ctl.Refused { code: "invalid_request", message: "this --request id was used for something else", remedy: "use a new id" }
+    }
+
+    let answer = "$folder/reply.json"
+    let refused_at: i64 = 0
+    while (!ctl.folder.exists(answer) && ctl.folder.now_ms() < end) {
+        if send is .Some(s) && h.reply(s) is .Some(r) {
+            send = .None
+            // A mod that already holds the claim will still answer.
+            if !r.ok && !r.late && ctl.folder.create(claim, "caller")? { fail ctl.Refused { code: "stale_ref", message: "${t.mod} is gone", remedy: again } }
+        }
+        if first && refused_at == 0 {
+            for f in ctl.folder.names(folder) { if f.ends_with(".no") { refused_at = ctl.folder.now_ms() } }
+        }
+        if refused_at != 0 && ctl.folder.now_ms() - refused_at > OTHER_MS && ctl.folder.create(claim, "caller")? {
+            fail ctl.Refused { code: "stale_ref", message: "that copy of the surface is gone", remedy: again }
+        }
+        if !h.tick(LOOK_NS) { break }
+    }
+    // Read twice: the file can be there a moment before its text is.
+    let r = ctl.folder.read_json(answer)
+    if r is .None && ctl.folder.exists(answer) {
+        std.sys.Clock.sleep(std.time.millis(20))
+        r = ctl.folder.read_json(answer)
+    }
+    let reply = match r {
+        .Some(v) => v
+        .None => {
+            // Whoever makes `claim` decides. A signal ends here too (D6).
+            let never = first && ctl.folder.create(claim, "caller")?
+            let message = if never { "no answer in time; it was withdrawn and will not happen" } else { "no answer in time; it may have happened" }
+            fail ctl.Refused { code: "outcome_unknown", message: message, remedy: again }
+        }
+    }
+    if !ctl.json.truthy_at(reply, "ok") {
+        let code = ctl.json.str_at(reply, "code") ?? "outcome_unknown"
+        let remedy = if code == "pending" { "wait, then try again" } else { again }
+        fail ctl.Refused { code: code, message: ctl.text.label(ctl.json.string_at(reply, "message")), remedy: remedy }
+    }
+    let now = ctl.app.Target { rev: ctl.json.str_at(reply, "rev") ?? "", ..t.clone() }
+    let value: std.json.Value = match ctl.json.get(reply, "value") {
+        .Some(v) => match v { .Str { value } => .Str { value: ctl.text.label(value) }, _ => v.to_owned() }
+        .None => .Null
+    }
+    // Done, and it stays done whatever happens to its ref.
+    let names: Vec<str> = ctl.refs.name(mut h, dir, [now]) catch { _ => [] }
+    if names.is_empty() { names.push(name.clone()) }
+    Done { ref_name: names[0].clone(), label: ctl.text.label(ctl.json.string_at(reply, "label")), value: value, surface: t.surface.clone() }
+}

@@ -18,11 +18,29 @@ function past(entries) {
 }
 
 /**
+ * Shots by the native herdr-ctl. `run(args, signal)` starts it and gives `{ stdout, stderr, code }`.
+ * `snapOptional` is a snapshot nobody asked for: without one the shot is still worth having, and none was taken yet.
+ */
+function nativeCapture(run) {
+  const take = async ({ region, scale, signal, ifChanged, withSnap, snapOptional }) => {
+    if (!/^[a-z]+$/.test(region)) return { ok: false, error: { code: 'invalid_request', message: 'no such region' } };
+    const args = ['shot', region, '--json', '--bridge', ifChanged || 'none', ...(scale ? ['--scale', String(scale)] : []), ...(withSnap ? ['--with-snap'] : [])];
+    const out = await run(args, signal);
+    let r; try { r = JSON.parse(out.stdout); } catch { return { ok: false, error: { code: 'capture_failed', message: out.stderr?.trim() || `herdr-ctl stopped with ${out.code}` } }; }
+    if (!r.ok) return r.error.code === 'unsupported' && withSnap && snapOptional ? take({ region, scale, signal, ifChanged }) : r;
+    const { snapText, ...value } = r.value;
+    return { ok: true, value: { ...value, snap: snapText } };
+  };
+  return take;
+}
+
+/**
+ * `native` is a `run` for the native herdr-ctl, which then takes the shots and the snapshots. Without it, this process does.
  * `snapFn(region)` reads the region and `show` puts what it read into words: herdr-ctl's `regionSnap()` and `terse`.
  * shoot(params, ctx) gives a Pi tool result, or throws with the reason, as Pi tools do.
  * `ctx` is Pi's extension context: its model and sessionManager are used. Never captures the live window: there is no option for it.
  */
-export function createShotBridge({ capture = captureRegionShot, snapFn, show = JSON.stringify, env } = {}) {
+export function createShotBridge({ native, capture = native ? nativeCapture(native) : captureRegionShot, snapFn, show = native ? String : JSON.stringify, env } = {}) {
   const sessions = new Map();
   const sessionOf = (ctx) => {
     const id = ctx?.sessionManager?.getSessionId?.() ?? '';
@@ -39,7 +57,7 @@ export function createShotBridge({ capture = captureRegionShot, snapFn, show = J
       const key = `${region}/${scale ?? ''}`, known = ifChanged ? s.seen.get(key) : undefined;
       // Asked for, a snapshot that can't be had is an error. Added for a model that sees no picture, it is left out.
       const added = async (r) => { try { return await snapFn(r); } catch (e) { if (e.code === 'unsupported') return undefined; throw e; } };
-      const r = await capture({ region, scale, env, signal, snapFn: snapFn && !withSnap ? added : snapFn, ifChanged: known ?? false, withSnap: withSnap || (!!snapFn && !sees) });
+      const r = await capture({ region, scale, env, signal, snapFn: snapFn && !withSnap ? added : snapFn, ifChanged: known ?? false, withSnap: withSnap || (!!(snapFn || native) && !sees), snapOptional: !withSnap });
       if (!r.ok) { s.refused++; throw new Error(`${r.error.code}: ${r.error.message}`); }
       const { snap, ...v } = r.value;
       const words = snap === undefined ? [] : [frame(show(snap))];

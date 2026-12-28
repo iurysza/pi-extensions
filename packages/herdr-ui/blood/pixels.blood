@@ -1,0 +1,258 @@
+/// The window's pixels, and where a region is in them.
+namespace ctl.pixels
+
+/// Herdr keeps this much for the flexible child and shrinks the last fixed one instead.
+priv const WORK_MIN: f64 = 320.0
+/// Device pixels a divider may sit from where rounding puts it.
+priv const SLACK: i64 = 3
+priv const MAX_SIDE: u64 = 32768
+priv const MAX_BYTES: u64 = 536870912
+
+/// 8-bit RGB or RGBA rows.
+pub struct Image { pub w: u64, pub h: u64, pub bpp: u64, pub stride: u64, pub data: Vec<u8> }
+
+@derive(Copy)
+pub struct Crop { pub x: u64, pub y: u64, pub w: u64, pub h: u64, pub scale: f64 }
+
+priv fn u32_at(b: [u8], i: u64) -> u64 { b[i].to_u64() << 24 | b[i + 1].to_u64() << 16 | b[i + 2].to_u64() << 8 | b[i + 3].to_u64() }
+
+priv fn no(m: str) -> ctl.Refused { ctl.Refused { code: "capture_failed", message: m.clone() } }
+
+/// Reads what herdr-app writes: 8 bits a channel, RGB or RGBA, not interlaced.
+pub fn decode(b: [u8]) -> Image fails { ctl.Refused } {
+    if b.len < 33 || u32_at(b, 0) != 0x89504E47 { fail no("not a PNG") }
+    let w = u32_at(b, 16)
+    let h = u32_at(b, 20)
+    let bpp: u64 = match b[25] { 2 => 3, 6 => 4, _ => 0 }
+    if b[24] != 8 || bpp == 0 || b[28] != 0 || w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE { fail no("a kind of PNG this does not read") }
+    let stride = w * bpp
+    let size = (stride + 1) * h
+    if size > MAX_BYTES { fail no("a kind of PNG this does not read") }
+    let idat = std.bytes.Bytes.with_capacity(b.len)
+    let i: u64 = 8
+    while (i + 12 <= b.len) {
+        let n = u32_at(b, i)
+        if i + 8 + n > b.len { fail no("a PNG cut short") }
+        if u32_at(b, i + 4) == 0x49444154 { idat.push_bytes(b[i + 8..i + 8 + n]) }
+        i += n + 12
+    }
+    let raw = std.compress.deflate.inflate_zlib(idat.view_of(), std.compress.deflate.Options { max_out: size, size_hint: size }) catch {
+        _ => fail no("a PNG cut short")
+    }
+    if raw.len() != size { fail no("a PNG cut short") }
+    let data: Vec<u8> = Vec.filled<u8>(stride * h, 0)
+    for row in 0..h {
+        let from = row * (stride + 1) + 1
+        let kind = raw[from - 1]
+        if kind > 4 { fail no("a PNG filter this does not know") }
+        unfilter(kind, raw.view_of()[from..from + stride], mut data, row * stride, stride, bpp, row > 0)
+    }
+    Image { w: w, h: h, bpp: bpp, stride: stride, data: data }
+}
+
+/// Undoes one row's filter into `data[to..to + stride]`. The row above is already there.
+@overflow(wrap)
+priv fn unfilter(kind: u8, src: [u8], mut data: Vec<u8>, to: u64, stride: u64, bpp: u64, above: bool) {
+    for i in 0..stride {
+        let a: i32 = if i >= bpp { data[to + i - bpp].to_i32() } else { 0 }
+        let b: i32 = if above { data[to + i - stride].to_i32() } else { 0 }
+        let p: i32 = match kind {
+            0 => 0
+            1 => a
+            2 => b
+            3 => (a + b) >> 1
+            _ => {
+                let c: i32 = if above && i >= bpp { data[to + i - stride - bpp].to_i32() } else { 0 }
+                let pa = apart(b, c)
+                let pb = apart(a, c)
+                let pc = apart(a + b, c + c)
+                if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
+            }
+        }
+        data[to + i] = ((src[i].to_i32() + p) & 255).to_u8()
+    }
+}
+
+priv fn apart(a: i32, b: i32) -> i32 { if a > b { a - b } else { b - a } }
+
+/// A 24-bit BMP of just the crop: nothing outside it reaches the encoder or the disk.
+pub fn bmp(img: Image, c: Crop) -> Vec<u8> {
+    let row = (c.w * 3 + 3) & ~3u64
+    let size = 54 + row * c.h
+    let head = std.bytes.Bytes.with_capacity(size)
+    head.push_str("BM")
+    for v in [size, 0, 54, 40, c.w, c.h] { head.push_u32_le(v.to_u32()) }
+    head.push_u16_le(1)
+    head.push_u16_le(24)
+    head.resize(size, 0)
+    let out = head.into_vec()
+    for r in 0..c.h {
+        let from = (c.y + r) * img.stride + c.x * img.bpp
+        let to = 54 + (c.h - 1 - r) * row
+        for i in 0..c.w {
+            let s = from + i * img.bpp
+            let d = to + i * 3
+            out[d] = img.data[s + 2]
+            out[d + 1] = img.data[s + 1]
+            out[d + 2] = img.data[s]
+        }
+    }
+    out
+}
+
+pub struct Size { pub width: u64, pub height: u64 }
+
+/// A JPEG's own idea of its size, from its frame header.
+pub fn jpeg_size(b: [u8]) -> Option<Size> {
+    if b.len < 4 || b[0] != 0xFF || b[1] != 0xD8 { return .None }
+    let i: u64 = 2
+    while (i + 9 < b.len && b[i] == 0xFF) {
+        let m = b[i + 1]
+        if m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC {
+            return .Some(Size { height: b[i + 5].to_u64() << 8 | b[i + 6].to_u64(), width: b[i + 7].to_u64() << 8 | b[i + 8].to_u64() })
+        }
+        i += 2 + (b[i + 2].to_u64() << 8 | b[i + 3].to_u64())
+    }
+    .None
+}
+
+// ---- Geometry ----
+
+/// One child of the layout's row. `px` is `.None` for the one that takes what is left.
+pub struct Node { pub id: str, pub px: Option<f64>, pub min: f64, pub max: f64 }
+
+pub struct Regions { pub divider: f64, pub nodes: Vec<Node> }
+
+/// The member `key`, unless it is null.
+priv fn some(v: view std.json.Value, key: str) -> Option<view std.json.Value> {
+    match ctl.json.get(v, key) {
+        .Some(x) => match x { .Null => .None, _ => .Some(x) }
+        .None => .None
+    }
+}
+
+/// The layout's regions with the person's clicks applied, in zoom-1 pixels. `.None` when the root isn't a plain row.
+pub fn regions(layout: std.json.Value, state: std.json.Value) -> Option<Regions> {
+    if ctl.json.str_at(layout, "type") != .Some("row") || ctl.json.truthy_at(layout, "padding") || ctl.json.truthy_at(layout, "gap") { return .None }
+    let children = ctl.json.list_at(layout, "children")?
+    let divider = match some(layout, "divider") { .Some(d) => ctl.json.num_at(d, "width") ?? 0.0, .None => 0.0 }
+    let nodes: Vec<Node> = []
+    let free: u64 = 0
+    for i in 0..children.len() {
+        let id = ctl.json.string_at(children[i], "id")
+        let hidden = ctl.json.truthy_at(children[i], "hidden")
+        let px: Option<f64> = match some(children[i], "size") { .Some(s) => ctl.json.num_at(s, "px"), .None => .None }
+        if some(state, "nodes") is .Some(all) && some(all, id) is .Some(s) {
+            if some(s, "hidden") is .Some(x) { hidden = ctl.json.truthy(x) }
+            if some(s, "size") is .Some(x) { px = ctl.json.num_at(x, "px") }
+        }
+        if hidden { continue }
+        if px is .None { free += 1 }
+        nodes.push(Node { id: id, px: px, min: ctl.json.num_at(children[i], "min") ?? 0.0, max: ctl.json.num_at(children[i], "max") ?? std.f64.INFINITY })
+    }
+    if free == 1 { .Some(Regions { divider: divider, nodes: nodes }) } else { .None }
+}
+
+pub fn Regions.has(r: Regions, id: str) -> bool {
+    for n in r.nodes { if n.id == id { return true } }
+    false
+}
+
+/// The same text for the same regions.
+pub fn Regions.text(r: Regions) -> str {
+    let out = std.text.Builder.with_capacity(128)
+    out.push_str(ctl.json.num(r.divider))
+    for n in r.nodes {
+        let px = match n.px { .Some(x) => ctl.json.num(x), .None => "-" }
+        out.push_str(" ${n.id.len()}:${n.id},$px,${ctl.json.num(n.min)},${ctl.json.num(n.max)}")
+    }
+    out.finish()
+}
+
+/// No window is near the limit, and sums of these can't overflow.
+priv fn dev(px: f64) -> i64 { if std.f64.is_nan(px) { 0 } else { std.f64.round(std.f64.clamp(px, -1000000000.0, 1000000000.0)).to_i64() } }
+
+/// Where a region should be, in device pixels, and the dividers that bound it.
+priv struct Box { x: i64, w: i64, line: i64, left: Option<i64>, right: Option<i64> }
+
+priv fn place(r: Regions, id: str, width: u64, scale: f64, zoom: f64) -> Option<Box> {
+    let k = scale * zoom
+    let line = dev(r.divider * k)
+    let sizes: Vec<Option<i64>> = []
+    let taken = line * (r.nodes.len().to_i64() - 1)
+    let last: Option<u64> = .None
+    for i in 0..r.nodes.len() {
+        match r.nodes[i].px {
+            .Some(px) => {
+                let w = dev(std.f64.min(r.nodes[i].max, std.f64.max(r.nodes[i].min, px)) * k)
+                taken += w
+                sizes.push(.Some(w))
+                last = .Some(i)
+            }
+            .None => sizes.push(.None)
+        }
+    }
+    let free = width.to_i64() - taken
+    let short = dev(WORK_MIN * k) - free
+    if short > 0 && last is .Some(i) && sizes[i] is .Some(w) {
+        let kept = std.num.max(dev(r.nodes[i].min * k), w - short)
+        free += w - kept
+        sizes[i] = .Some(kept)
+    }
+    if free <= 0 { return .None }
+    let x: i64 = 0
+    for i in 0..r.nodes.len() {
+        let w = sizes[i] ?? free
+        if r.nodes[i].id == id {
+            return .Some(Box { x: x, w: w, line: line, left: if i > 0 { .Some(x - line) } else { .None }, right: if i + 1 < r.nodes.len() { .Some(x + w) } else { .None } })
+        }
+        x += w + line
+    }
+    .None
+}
+
+priv fn colour(img: Image, col: u64, row: u64) -> u32 {
+    let i = row * img.stride + col * img.bpp
+    img.data[i].to_u32() << 16 | img.data[i + 1].to_u32() << 8 | img.data[i + 2].to_u32()
+}
+
+/// Whether a full-height line of one colour, `width` wide, stands at `col` with something else on both sides.
+priv fn is_line(img: Image, col: u64, width: u64) -> bool {
+    let want = colour(img, col, 0)
+    let before: u64 = 0
+    let after: u64 = 0
+    for row in 0..img.h {
+        for c in col..col + width { if colour(img, c, row) != want { return false } }
+        if colour(img, col - 1, row) != want { before += 1 }
+        if colour(img, col + width, row) != want { after += 1 }
+    }
+    before * 2 > img.h && after * 2 > img.h
+}
+
+/// Where the line really is, within SLACK of `x`.
+priv fn find_line(img: Image, x: i64, width: i64) -> Option<i64> {
+    if width < 1 { return .None }
+    for d in 0i64..SLACK * 2 + 1 {
+        let col = if d % 2 == 1 { x - (d + 1) / 2 } else { x + d / 2 }
+        if col < 1 || col + width >= img.w.to_i64() { continue }
+        if is_line(img, col.to_u64(), width.to_u64()) { return .Some(col) }
+    }
+    .None
+}
+
+/// The crop the pixels agree with. A wrong scale, a stale layout file or a panel mid-resize all end in `.None`.
+pub fn prove(img: Image, r: Regions, id: str, zoom: f64, scales: [f64]) -> Option<Crop> {
+    for scale in scales {
+        let b = match place(r, id, img.w, scale, zoom) { .Some(b) => b, .None => continue }
+        let from: i64 = 0
+        if b.left is .Some(x) {
+            match find_line(img, x, b.line) { .Some(at) => from = at + b.line, .None => continue }
+        }
+        let to = img.w.to_i64()
+        if b.right is .Some(x) {
+            match find_line(img, x, b.line) { .Some(at) => to = at, .None => continue }
+        }
+        if to > from { return .Some(Crop { x: from.to_u64(), y: 0, w: (to - from).to_u64(), h: img.h, scale: scale }) }
+    }
+    .None
+}
