@@ -13,7 +13,8 @@ if [ ! -x "$blood" ]; then
 fi
 
 mkdir -p "$(dirname "$out")"
-# Renamed into place, so a herdr-ctl that is running is never written through.
-trap 'rm -f "$out.$$"' EXIT
-(cd "$root/blood" && "$blood" build -o "$out.$$")
-mv -f "$out.$$" "$out"
+# Renamed into place, so a herdr-ctl that is running is never written through. The compiler puts the file's name in the program, so it is built under its own.
+tmp="$(mktemp -d "$(dirname "$out")/.herdr-ctl.XXXXXX")"
+trap 'rm -rf "$tmp"' EXIT
+(cd "$root/blood" && "$blood" build -o "$tmp/herdr-ctl")
+mv -f "$tmp/herdr-ctl" "$out"
