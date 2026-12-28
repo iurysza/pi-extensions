@@ -6,14 +6,12 @@ import { fileURLToPath } from 'node:url';
 import { install, serve } from '../fake-herdr-app.mjs';
 
 const at = (p) => fileURLToPath(new URL(p, import.meta.url));
-export const JS_FILE = at('../../herdr-ctl.mjs');
 export const NATIVE_FILE = process.env.HERDR_CTL_NATIVE || at('../../blood/dist/herdr-ctl');
 
-/** How each version is started, and which way it reaches the app. */
+/** Which way herdr-ctl reaches the app. */
 export const ENGINES = {
-  js: { argv: [process.execPath, JS_FILE], env: {} },
-  'blood over the socket': { argv: [NATIVE_FILE], env: {}, socket: true },
-  'blood over the command': { argv: [NATIVE_FILE], env: { HERDR_APP_BIN: 'herdr-app' } },
+  socket: { argv: [NATIVE_FILE], env: {} },
+  command: { argv: [NATIVE_FILE], env: { HERDR_APP_BIN: 'herdr-app' } },
 };
 
 const LAYOUT = { id: 'root', type: 'row', divider: { width: 1 }, children: [{ id: 'sidebar', size: { px: 256 }, min: 200, max: 480 }, { id: 'work' }, { id: 'panel', size: { px: 540 }, min: 360, max: 1300 }] };
@@ -71,6 +69,16 @@ export async function openWorld(state = {}, { socket = true, files = {} } = {}) 
     return out.sort();
   }
   return { dir, put, read, run, start, refs, tree, priv, requests: () => lines('requests').map((l) => JSON.parse(l)), acts: () => lines('acts').join('').length, close: () => { server?.close(); rmSync(dir, { recursive: true, force: true }); } };
+}
+
+/** Takes a case's steps. */
+export async function play({ world = {}, files, steps, loose }, engine) {
+  const { loadingFor, ...state } = world, w = await openWorld({ ...state, ...(loadingFor ? { loadingUntil: Date.now() + loadingFor } : {}) }, { files });
+  try {
+    const seen = [];
+    for (const step of steps) seen.push(normal(w.dir, await w.run(engine, step), { loose }));
+    return seen;
+  } finally { w.close(); }
 }
 
 /** Takes out only what can't be the same twice: the folder, random names, the clock. */

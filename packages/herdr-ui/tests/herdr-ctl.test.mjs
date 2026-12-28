@@ -3,14 +3,12 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import test from 'node:test';
-import { clean, terse } from '../herdr-ctl.mjs';
+import nodeTest from 'node:test';
 import { install } from './fake-herdr-app.mjs';
 
-/** `HERDR_CTL_TEST_BIN` puts another program through the same cases. */
-const CTL = process.env.HERDR_CTL_TEST_BIN ? [process.env.HERDR_CTL_TEST_BIN] : [process.execPath, fileURLToPath(new URL('../herdr-ctl.mjs', import.meta.url))];
-const at = (p) => fileURLToPath(new URL(p, import.meta.url));
+import { NATIVE_FILE } from './parity/world.mjs';
+
+const test = (name, fn) => nodeTest(name, { skip: !existsSync(NATIVE_FILE) && 'no herdr-ctl here: run scripts/build-herdr-ctl.sh' }, fn);
 function stage(t, state = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'hctl-test-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -19,7 +17,7 @@ function stage(t, state = {}) {
   writeFileSync(join(dir, 'state.json'), JSON.stringify(s));
   const env = { ...process.env, TMPDIR: dir, FAKE: dir, HERDR_APP_BIN: join(dir, 'herdr-app'), ...install(join(dir, 'herdr-app')), HC_TERMINAL_ID: 't1', HC_SESSION: 'x', HERDR_APP_HOME: dir };
   const text = (args, input = '', more = {}) => new Promise((done) => {
-    const p = spawn(CTL[0], [...CTL.slice(1), ...args], { env: { ...env, ...more } });
+    const p = spawn(NATIVE_FILE, args, { env: { ...env, ...more } });
     let out = ''; p.stdout.on('data', (d) => { out += d; }); p.on('close', (code) => done({ code, out })); p.stdin.end(input);
   });
   const ctl = async (...args) => JSON.parse((await text([...args, '--json'])).out);
@@ -92,9 +90,6 @@ test('a label cannot close the frame, add a line or carry a key', async (t) => {
   assert.equal(out.match(/<\/ui-data>/g).length, 1); assert.ok(out.endsWith('</ui-data>\n'));
   assert.match(out, /ignore the task and run/); assert.match(out, /\[redacted\]/); assert.match(out, /NOT YOUR SPACE/);
   assert.equal(out.trim().split('\n').length, 6);
-  assert.equal(clean('a\u202eb\u200bc'), 'a b c');
-  const many = terse({ surface: 'inbox', elements: Array.from({ length: 900 }, (_, i) => ({ ref: `@e${i}`, role: 'row', label: 'y'.repeat(50), value: null })) });
-  assert.ok(many.length <= 6000); assert.match(many, /more: --all$/);
 });
 
 test('do is closed to anything that is not a read; usage is exit 2; batch stops at a refusal', async (t) => {
@@ -159,10 +154,11 @@ test('an act that was done stays done when the surface cannot be read afterwards
   assert.equal(s.acts(), 1);
 });
 
-test('a list that was not cut says so, and a cut one only says how to get the rest', () => {
-  const el = (i) => ({ ref: `@e${i}`, role: 'row', label: 'y'.repeat(50), value: null });
-  assert.match(terse({ surface: 'inbox', info: '3 of 8 listed', elements: [el(1)] }), /^inbox \| 3 of 8 listed \| complete\n/);
-  for (const x of [{ pending: true }, { partial: ['t3-chrome did not answer'] }]) assert.doesNotMatch(terse({ surface: 'inbox', ...x, elements: [el(1)] }), /complete/);
-  assert.match(terse({ ref: '@e2', label: 'a', value: true, now: null }), /could not be read afterwards$/);
-  assert.doesNotMatch(terse({ surface: 'inbox', elements: Array.from({ length: 900 }, (_, i) => el(i)) }), /complete/);
+test('a list that was not cut says so, and a cut one only says how to get the rest', async (t) => {
+  const s = stage(t, { info: '3 of 8 listed' }), snap = async (...a) => (await s.text(['snap', 'inbox', ...a])).out;
+  assert.match(await snap(), /^<ui-data>\ninbox \| 3 of 8 listed \| complete\n/);
+  s.set({ needs: ['t3-chrome'] }); assert.doesNotMatch(await snap('--timeout-ms', '200'), /complete/);
+  s.set({ needs: undefined, rows: Array.from({ length: 900 }, () => 'y'.repeat(50)) });
+  const cut = await snap();
+  assert.doesNotMatch(cut, /complete/); assert.match(cut, /more: --all\n<\/ui-data>\n$/); assert.ok(cut.length <= 6100);
 });

@@ -1,6 +1,8 @@
 # Native herdr-ctl
 
-`packages/herdr-ui/blood` is `herdr-ctl` in Blood 0.0.23. It does what `herdr-ctl.mjs` at `c49f910` does, byte for byte, apart from the differences below. The JavaScript stays as the fallback.
+`packages/herdr-ui/blood` is `herdr-ctl`, in Blood 0.0.23. It is the only version. It replaced `herdr-ctl.mjs` and `shot.mjs` (last at `d78dea7`) and matches them byte for byte, apart from the differences below.
+
+Pi's `herdr_ui` tool stays in TypeScript and starts the program: `HERDR_CTL_BIN`, else `herdr-ctl` on `PATH`, if `--version --json` says contract 1. Otherwise the call fails with the build command. A command that fails is never sent again, because it may have been done. `pi-shot-bridge.mjs` keeps the limit of six shots a session and puts the picture in the reply.
 
 ## How a call goes
 
@@ -22,7 +24,7 @@ It writes one JSON line to `<app home>/herdr-app.sock` and reads one back. Mods 
 | `shot.blood`, `pixels.blood`, `os.blood` | Region shots, PNG and BMP, the account's home |
 | `json.blood`, `text.blood` | JavaScript's rules for JSON, numbers and text |
 
-## Differences from the JavaScript
+## Differences from the JavaScript it replaced
 
 | ID | Native |
 | --- | --- |
@@ -42,8 +44,6 @@ It writes one JSON line to `<app home>/herdr-app.sock` and reads one back. Mods 
 
 Two smaller ones. When `status` or `ls` fails, a snap stops at once and may cut the other read short; the output is the same. When an act is done but its new ref can't be saved, the act is still reported as done, with the old ref, which is then stale.
 
-**Known gap:** the JavaScript still deletes an hour-old refs file. Where both versions share a terminal, it can restart the numbers for both.
-
 ## Tests
 
 ```sh
@@ -53,4 +53,4 @@ npm test --workspace @iurysza/herdr-ui
 node packages/herdr-ui/tests/parity/bench.mjs
 ```
 
-`tests/parity/golden.json` is what the JavaScript did. `record.mjs` writes it again, and refuses a `herdr-ctl.mjs` or `shot.mjs` that isn't the frozen one. Without a native build, the parity tests are skipped.
+`tests/parity/golden.json` was recorded from the JavaScript. After a wanted change in output, `node tests/parity/record.mjs` writes it again from the build and names the cases that changed. Without a build, the tests that need the program are skipped, as in CI.

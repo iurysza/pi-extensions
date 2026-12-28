@@ -1,6 +1,4 @@
 // herdr_ui: what Herdr's panels show, and the switches they offer, through herdr-ctl. Deferred: it costs no prompt until it is looked for.
-import { existsSync } from "node:fs";
-import { createRequire } from "node:module";
 import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -9,46 +7,32 @@ const VERBS = ["snap", "act", "fill", "open", "here", "shot"] as const;
 const REGIONS = ["panel", "sidebar", "work", "window"] as const;
 
 type Run = (args: string[], signal: AbortSignal | undefined, timeout: number) => Promise<{ stdout: string; stderr: string; code: number }>;
-type Engine = { file: string; prefix: string[]; native: boolean };
 
-/** The part of the CLI this extension relies on. Both versions share it, but only the native one says so. */
+/** The part of the CLI this extension relies on. herdr-ctl says which one it has. */
 const CONTRACT = 1;
+const INSTALL = "Build it from a pi-extensions checkout with `packages/herdr-ui/scripts/build-herdr-ctl.sh ~/.local/bin/herdr-ctl`, or set HERDR_CTL_BIN to where it is.";
 
-/** `$HERDR_CTL_BIN`, else a native herdr-ctl on PATH, else the JavaScript that comes with this package. */
-async function chooseEngine(pi: ExtensionAPI): Promise<Engine> {
-	const js = (file: string): Engine => ({ file: process.execPath, prefix: [file], native: false });
-	const native = async (file: string): Promise<Engine | undefined> => {
-		const run = await pi.exec(file, ["--version", "--json"], { timeout: 2_000 });
-		try { if (run.code === 0 && JSON.parse(run.stdout).value.contract === CONTRACT) return { file, prefix: [], native: true }; } catch { /* another program, or the JavaScript one */ }
-	};
-	const forced = process.env.HERDR_CTL_BIN;
-	if (!forced) return (await native("herdr-ctl")) ?? js(createRequire(import.meta.url).resolve("@iurysza/herdr-ui/herdr-ctl"));
-	if (forced.endsWith(".mjs") && existsSync(forced)) return js(forced);
-	const engine = await native(forced);
-	if (!engine) throw new Error(`HERDR_CTL_BIN is not a herdr-ctl this extension can use: ${forced}`);
-	return engine;
+/** `$HERDR_CTL_BIN`, else herdr-ctl on PATH. There is no other version to fall back to. */
+async function findCtl(pi: ExtensionAPI): Promise<string> {
+	const forced = process.env.HERDR_CTL_BIN, file = forced || "herdr-ctl";
+	const run = await pi.exec(file, ["--version", "--json"], { timeout: 2_000 });
+	try { if (run.code === 0 && JSON.parse(run.stdout).value.contract === CONTRACT) return file; } catch { /* another program */ }
+	throw new Error(`${forced ? `HERDR_CTL_BIN is not a herdr-ctl this extension can use: ${forced}` : "herdr-ctl is not on PATH, or is not a version this extension can use"}. ${INSTALL}`);
 }
 
 /** Loaded on the first shot. It has no option for the live window, so neither has the model. */
-async function shotBridge(engine: Engine, run: Run) {
-	if (engine.native) {
-		const { createShotBridge } = await import("@iurysza/herdr-ui/pi-shot-bridge");
-		return createShotBridge({ native: (args: string[], signal?: AbortSignal) => run(args, signal, 45_000) });
-	}
-	const [{ createShotBridge }, { regionSnap, terse }] = await Promise.all([import("@iurysza/herdr-ui/pi-shot-bridge"), import("@iurysza/herdr-ui/herdr-ctl")]);
-	return createShotBridge({ snapFn: regionSnap(), show: terse });
+async function shotBridge(run: Run) {
+	const { createShotBridge } = await import("@iurysza/herdr-ui/pi-shot-bridge");
+	return createShotBridge({ run: (args: string[], signal?: AbortSignal) => run(args, signal, 45_000) });
 }
 
-export default function herdrUi(pi: ExtensionAPI, makeBridge: (engine: Engine, run: Run) => Promise<any> = shotBridge) {
+export default function herdrUi(pi: ExtensionAPI, makeBridge: (run: Run) => Promise<any> = shotBridge) {
 	if (!process.env.HC_TERMINAL_ID) return;
 	let bridge: Promise<any> | undefined; // one a load: it counts each session's shots
-	let chosen: Promise<Engine> | undefined;
-	// Chosen once. A command that fails is never tried on the other version: it may have been done.
-	const engine = () => (chosen ??= chooseEngine(pi).catch((e) => { chosen = undefined; throw e; }));
-	const run: Run = async (args, signal, timeout) => {
-		const { file, prefix } = await engine();
-		return pi.exec(file, [...prefix, ...args], { signal, timeout });
-	};
+	let found: Promise<string> | undefined;
+	// Looked for once, and again after a miss: it may have been installed since. A command that fails is never sent again: it may have been done.
+	const ctl = () => (found ??= findCtl(pi).catch((e) => { found = undefined; throw e; }));
+	const run: Run = async (args, signal, timeout) => pi.exec(await ctl(), args, { signal, timeout });
 	pi.registerTool({
 		name: "herdr_ui",
 		label: "Herdr UI",
@@ -66,7 +50,7 @@ export default function herdrUi(pi: ExtensionAPI, makeBridge: (engine: Engine, r
 		async execute(_id, params, signal, _onUpdate, ctx) {
 			if (params.verb === "shot") {
 				if (!params.region) throw new Error(`invalid_request: shot needs a region: ${REGIONS.join(", ")}`);
-				const { shoot } = await (bridge ??= engine().then((e) => makeBridge(e, run)).catch((e) => { bridge = undefined; throw e; }));
+				const { shoot } = await (bridge ??= makeBridge(run).catch((e) => { bridge = undefined; throw e; }));
 				return shoot({ region: params.region, ifChanged: params.ifChanged, withSnap: params.withSnap }, ctx, signal);
 			}
 			const args = [params.verb, params.target, params.value].filter((x): x is string => x !== undefined);

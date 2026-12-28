@@ -1,48 +1,38 @@
-// The native herdr-ctl against what the frozen JavaScript did, over both transports. Build it first: scripts/build-herdr-ctl.sh
+// herdr-ctl against golden.json, over both transports. Build it first: scripts/build-herdr-ctl.sh
+// The goldens were recorded from the JavaScript version it replaced (pi-extensions d78dea7). D1 to D11 are where it differs on purpose.
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { describe, test } from 'node:test';
 import { CASES, SHOTS } from './cases.mjs';
-import { FROZEN, GOLDEN, play } from './record.mjs';
-import { ENGINES, NATIVE_FILE, normal, openWorld } from './world.mjs';
+import { ENGINES, NATIVE_FILE, openWorld, play } from './world.mjs';
 
-const golden = JSON.parse(readFileSync(GOLDEN, 'utf8')), mac = process.platform === 'darwin';
-const skip = existsSync(NATIVE_FILE) ? false : 'no native herdr-ctl here: run scripts/build-herdr-ctl.sh';
-const { js } = ENGINES, socket = ENGINES['blood over the socket'], command = ENGINES['blood over the command'];
+const golden = JSON.parse(readFileSync(new URL('./golden.json', import.meta.url), 'utf8')), mac = process.platform === 'darwin';
+const skip = existsSync(NATIVE_FILE) ? false : 'no herdr-ctl here: run scripts/build-herdr-ctl.sh';
+const { socket, command } = ENGINES;
 const NATIVE = [['socket', socket], ['command', command]];
 const json = (r) => JSON.parse(r.stdout);
 async function world(t, ...a) { const w = await openWorld(...a); t.after(w.close); return w; }
 /** One test for each transport. */
 const both = (name, fn) => { for (const [way, engine] of NATIVE) test(`${name} (${way})`, { skip }, (t) => fn(t, engine)); };
 
-test('the goldens are of the frozen version', () => assert.deepEqual(golden.source, FROZEN));
-
-test('the runner sees one changed byte, exit code or request', async () => {
-  const c = CASES.find((x) => x.name === 'act: toggle, on, off and already so'), [first] = await play({ ...c, steps: c.steps.slice(0, 1) }, js);
+test('the runner sees one changed byte, exit code or request', { skip }, async () => {
+  const c = CASES.find((x) => x.name === 'act: toggle, on, off and already so'), [first] = await play({ ...c, steps: c.steps.slice(0, 1) }, socket);
   const want = golden.cases[c.name][0];
   assert.deepEqual(first, want);
   for (const change of [{ stdout: first.stdout.replace('Leads', 'leads') }, { exit: 1 }, { requests: [first.requests[0].slice(1)] }]) assert.notDeepEqual({ ...first, ...change }, want);
 });
 
 for (const [way, engine] of NATIVE) {
-  describe(`as the reference, over the ${way}`, { skip, concurrency: 4 }, () => {
+  describe(`as recorded, over the ${way}`, { skip, concurrency: 4 }, () => {
     for (const c of [...CASES, ...SHOTS]) test(c.name, { skip: SHOTS.includes(c) && !mac && 'shots are for macOS' }, async () => {
       const seen = await play(c, engine);
       seen.forEach((s, i) => assert.deepEqual(s, golden.cases[c.name][i], `step ${i}: ${JSON.stringify(c.steps[i].argv)}`));
     });
   });
 }
-
-for (const file of ['herdr-ctl.test.mjs', 'shot.test.mjs']) test(`${file} passes with the native program`, { skip: skip || (file.startsWith('shot') && !mac && 'shots are for macOS') }, () => {
-  const env = { ...process.env, HERDR_CTL_TEST_BIN: NATIVE_FILE };
-  delete env.NODE_TEST_CONTEXT;
-  const r = spawnSync(process.execPath, ['--test', fileURLToPath(new URL(`../${file}`, import.meta.url))], { env, encoding: 'utf8' });
-  assert.equal(r.status, 0, r.stdout);
-});
 
 // ---- Declared differences ----
 
@@ -57,13 +47,6 @@ both('D1: an old ref never comes to mean another control', async (t, engine) => 
   assert.equal(json(old).error.code, 'stale_ref');
   assert.equal(w.acts(), 0);
   assert.deepEqual(Object.keys(w.refs().refs), ['@e2'], 'the old entry is gone, its number is not');
-});
-
-test('D1: the reference does this, which is why the port must not', async (t) => {
-  const w = await world(t, leads('First control'));
-  await w.run(js, { argv: ['snap'] });
-  await w.run(js, { argv: ['snap'], ageMs: HOUR + 60_000, world: leads('Different control') });
-  assert.equal(json(await w.run(js, { argv: ['act', '@e1', '--json'] })).value.label, 'Different control');
 });
 
 both('D1: an hour with no snapshot in between leaves the ref stale, and one in use stays', async (t, engine) => {
@@ -88,7 +71,7 @@ both('D1: refs that cannot be read start above any number given before', async (
 });
 
 both('D2: help and version', async (t, engine) => {
-  const w = await world(t), help = (await w.run(js, { argv: ['help'] })).stdout;
+  const w = await world(t), help = (await w.run(engine, { argv: ['help'] })).stdout;
   for (const argv of [['--help'], ['-h'], ['snap', '--help'], ['shot', '--help'], ['--help', '--json']]) assert.deepEqual([(await w.run(engine, { argv })).stdout, (await w.run(engine, { argv })).exit], [help, 0]);
   assert.match((await w.run(engine, { argv: ['--version'] })).stdout, /^herdr-ctl \d+\.\d+\.\d+ \(blood, contract 1\)\n$/);
   const v = json(await w.run(engine, { argv: ['--version', '--json'] }));
@@ -187,8 +170,8 @@ both('D10: with no window, status is the one that is named', async (t, engine) =
 
 both('a failed status ends a snap at once, in the same words, though a read beside it may be cut short', async (t, engine) => {
   const w = await world(t, { raw: { status: '{"error":"nope"}' } }), argv = ['snap', '--json'];
-  const was = await w.run(js, { argv }), r = await w.run(engine, { argv });
-  assert.deepEqual([r.stdout, r.exit, r.acts], [was.stdout, was.exit, 0]);
+  const r = await w.run(engine, { argv });
+  assert.deepEqual([json(r).error, r.exit, r.acts], [{ code: 'unsupported', message: 'herdr-app status failed: { "error": "nope" }', remedy: 'check that Herdr is open: herdr-app status' }, 1, 0]);
   for (const q of r.requests) assert.ok(q === 'status' || q === 'ls' || q.op === 'snap');
 });
 
@@ -220,29 +203,20 @@ test('a home folder too long for a socket goes through the command', { skip }, a
   assert.equal(json(await w.run(socket, { argv: ['do', 'status', '--json'], env: { HERDR_APP_HOME: long } })).value.space, 'sp1');
 });
 
-// ---- Both versions at once ----
+// ---- Many at once ----
 
-for (const [first, second, name] of [[js, socket, 'JavaScript, then native'], [socket, js, 'native, then JavaScript']]) test(`one set of refs: ${name}`, { skip }, async (t) => {
+test('one request sent four times at once is done once', { skip }, async (t) => {
   const w = await world(t);
-  const { ref } = json(await w.run(first, { argv: ['snap', '--json'] })).value.elements[0];
-  const done = json(await w.run(second, { argv: ['act', ref, '--json'] }));
-  assert.deepEqual([done.ok, done.value.ref, done.value.now.elements[0].ref], [true, '@e2', '@e2']);
-  assert.equal(json(await w.run(first, { argv: ['snap', '--json'] })).value.elements[0].ref, '@e2');
-  assert.equal(w.acts(), 1);
-});
-
-test('one request sent by both versions is done once', { skip }, async (t) => {
-  const w = await world(t);
-  await w.run(js, { argv: ['snap'] });
-  const all = await Promise.all([js, socket, js, socket].map((e) => w.start(e, { argv: ['act', '@e1', '--request', 'r', '--json'] }).done));
+  await w.run(socket, { argv: ['snap'] });
+  const all = await Promise.all([socket, command, socket, command].map((e) => w.start(e, { argv: ['act', '@e1', '--request', 'r', '--json'] }).done));
   assert.deepEqual(all.map((r) => json(r).ok), [true, true, true, true], JSON.stringify(all));
   assert.equal(w.acts(), 1);
 });
 
-test('refs given out by both at the same time are never shared', { skip }, async (t) => {
+test('refs given out at the same time are never shared', { skip }, async (t) => {
   const elements = (n) => Array.from({ length: 20 }, (_, i) => ({ key: `${n}-${i}`, role: 'row', label: `${n}-${i}`, value: null, rev: `${n}-${i}` }));
   const w = await world(t, { mods: { 't3-inbox': { mount: 'aaaaaa', elements: elements('a') }, chats: { mount: 'cccccc', elements: elements('b') }, 't3-project': { mount: 'pppppp', elements: elements('c') } } });
-  const all = await Promise.all(['inbox', 'chats', 'project', 'inbox', 'chats', 'project'].map((s, i) => w.start(i % 2 ? js : socket, { argv: ['snap', s, '--json'] }).done));
+  const all = await Promise.all(['inbox', 'chats', 'project', 'inbox', 'chats', 'project'].map((s, i) => w.start(i % 2 ? command : socket, { argv: ['snap', s, '--json'] }).done));
   const names = new Map();
   for (const r of all) for (const e of json(r).value.elements) { assert.ok(!names.has(e.ref) || names.get(e.ref) === e.label, e.ref); names.set(e.ref, e.label); }
   assert.deepEqual([names.size, w.refs().next], [60, 61]);
@@ -302,7 +276,7 @@ describe('shots', { skip: skip || (!mac && 'shots are for macOS') }, () => {
   });
 
   test('a snapshot that can not be had is refused before anything is asked', async (t) => {
-    const w = await world(t, DEMO), r = await w.run(socket, { argv: ['shot', 'work', '--with-snap', '--json'] }), was = await w.run(js, { argv: ['shot', 'work', '--with-snap', '--json'] });
-    assert.deepEqual([r.stdout, r.exit, r.requests], [was.stdout, was.exit, []]);
+    const w = await world(t, DEMO), r = await w.run(socket, { argv: ['shot', 'work', '--with-snap', '--json'] });
+    assert.deepEqual([json(r).error, r.exit, r.requests], [{ code: 'unsupported', message: 'there is no snapshot of work, only of sidebar and panel' }, 1, []]);
   });
 });
