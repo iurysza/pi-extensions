@@ -2,8 +2,9 @@
 // A herdr-app with a few mods in it, on files: $FAKE/state.json holds it, $FAKE/acts counts what was done, $FAKE/requests lists what was asked.
 // Two ways in, as the real one has: this command, and `serve(dir)`, which answers on herdr-app.sock.
 import { spawn } from 'node:child_process';
-import { appendFileSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
+import { basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const create = (path, text) => { try { writeFileSync(path, text, { flag: 'wx' }); return true; } catch { return false; } };
@@ -76,13 +77,12 @@ export function serve(dir, socket = `${dir}/herdr-app.sock`) {
 
 /** What the real command makes of a reply: text that is no JSON counts as null, and only an `error` fails. */
 function command(dir, [verb, arg]) {
-  if (verb === 'warm') return; // a run that asks nothing, for tests that time what follows
   const s = JSON.parse(readFileSync(`${dir}/state.json`, 'utf8'));
-  if (process.argv[1].endsWith('/herdr')) return console.log(JSON.stringify(s.herdr)); // the older Herdr's command
+  if (basename(process.argv0) === 'herdr') return console.log(JSON.stringify(s.herdr)); // the older Herdr's command
   if (s.closed && verb !== 'commands') { console.error(`herdr-app: no Herdr window at ${process.env.HERDR_APP_HOME}/herdr-app.sock: No such file or directory (os error 2)`); process.exit(2); }
   if (verb === 'shot') return import('./window-png.mjs').then((x) => x.fakeShot(dir, s, arg));
   const cli = s.cli?.[verb], line = cli !== undefined ? (appendFileSync(`${dir}/requests`, `${JSON.stringify(`cli ${verb}`)}\n`), cli) : answer(dir, verb, arg);
-  if (line === null) return setTimeout(() => {}, 60_000);
+  if (line === null) return new Promise((done) => setTimeout(done, 60_000));
   let said = null;
   try { said = JSON.parse(line.replace(/^raw:/, '')); } catch { /* the real one prints null */ }
   const bad = said !== null && typeof said === 'object' && 'error' in said;
@@ -90,4 +90,17 @@ function command(dir, [verb, arg]) {
   process.exitCode = bad ? 1 : 0;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) await command(process.env.FAKE, process.argv.slice(2));
+/**
+ * Puts the command at `path` and gives the variables it needs. It is a link to node that loads this file first, not a script:
+ * macOS can hold up the launch of a script for seconds, which is longer than a snap waits.
+ */
+export function install(path) {
+  symlinkSync(realpathSync(process.execPath), path);
+  return { NODE_OPTIONS: `--import=${import.meta.url}` };
+}
+
+if (process.env.FAKE && /^herdr(-app)?$/.test(basename(process.argv0))) {
+  // Node has made a path of the first word.
+  await command(process.env.FAKE, [basename(process.argv[1]), ...process.argv.slice(2)]);
+  process.exit();
+} else if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) await command(process.env.FAKE, process.argv.slice(2));

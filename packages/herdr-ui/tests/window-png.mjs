@@ -41,7 +41,7 @@ export function windowPng({ scale = 2, zoom = 1, side = 256, panel = 540, height
 export function fakeShot(dir, state, path) {
   appendFileSync(`${dir}/requests`, '"shot"\n');
   if (state.window?.text !== undefined) writeFileSync(path, state.window.text); else writeFileSync(path, windowPng(state.window));
-  if (state.shotHangs) return setTimeout(() => {}, 20_000);
+  if (state.shotHangs) return new Promise((done) => setTimeout(done, 20_000));
   if (state.after) writeFileSync(`${dir}/state.json`, JSON.stringify({ ...state, ...state.after, after: undefined }));
   if (state.shotFails) { console.error('GPU recovery'); process.exitCode = 1; }
 }

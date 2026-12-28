@@ -2,9 +2,12 @@
 //   node tests/parity/bench.mjs [runs]
 import { execFileSync } from 'node:child_process';
 import { loadavg } from 'node:os';
-import { dirname, delimiter } from 'node:path';
+import { mkdirSync, symlinkSync } from 'node:fs';
+import { delimiter, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { ENGINES, openWorld } from './world.mjs';
 
+const FAKE = fileURLToPath(new URL('../fake-herdr-app.mjs', import.meta.url));
 const runs = Number(process.argv[2] ?? 40), engines = { js: ENGINES.js, blood: ENGINES['blood over the socket'] };
 const real = dirname(execFileSync('/usr/bin/which', ['herdr-app'], { encoding: 'utf8' }).trim());
 const at = (list, q) => list.toSorted((a, b) => a - b)[Math.max(0, Math.ceil(list.length * q) - 1)].toFixed(1);
@@ -15,7 +18,8 @@ console.log(`node ${process.version}, ${runs} runs each, load ${loadavg()[0].toF
 for (const [name, argv, state = { rows: Array.from({ length: 30 }, (_, i) => `Row ${i}`) }] of CALLS) {
   const w = await openWorld(state), ms = { js: [], blood: [] }, names = Object.keys(engines);
   // Shots come from the fake command in both: a real one would need a window.
-  const env = state === DEMO ? {} : { PATH: [real, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter) };
+  mkdirSync(join(w.dir, 'script')); symlinkSync(FAKE, join(w.dir, 'script/herdr-app'));
+  const env = { NODE_OPTIONS: null, PATH: [state === DEMO ? join(w.dir, 'script') : real, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter) };
   for (let i = -2; i < runs; i++) for (const e of i % 2 ? names : names.toReversed()) {
     const ref = argv ? '' : JSON.parse((await w.start(engines[e], { argv: ['snap', '--json'], env }).done).stdout).value.elements[0].ref;
     const start = performance.now(), r = await w.start(engines[e], { argv: argv ?? ['act', ref], env }).done;

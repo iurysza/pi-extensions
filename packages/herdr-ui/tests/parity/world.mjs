@@ -1,9 +1,9 @@
 // One run of herdr-ctl in a world of its own: a private temp folder, a fake app, and everything that came of each step.
-import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, lstatSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, lstatSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { serve } from '../fake-herdr-app.mjs';
+import { install, serve } from '../fake-herdr-app.mjs';
 
 const at = (p) => fileURLToPath(new URL(p, import.meta.url));
 export const JS_FILE = at('../../herdr-ctl.mjs');
@@ -21,7 +21,7 @@ const LAYOUT = { id: 'root', type: 'row', divider: { width: 1 }, children: [{ id
 export async function openWorld(state = {}, { socket = true, files = {} } = {}) {
   // A short path of one length: a socket's name is limited, and a long message is cut at 120 characters.
   const dir = realpathSync(mkdtempSync('/tmp/hctl-')), put = (name, v) => { const to = join(dir, name); mkdirSync(dirname(to), { recursive: true });
-    // Renamed into place: bin/herdr-app is a link to the fake itself, and must never be written through.
+    // Renamed into place: bin/herdr-app is a link to node, and must never be written through.
     writeFileSync(`${to}.new`, typeof v === 'string' ? v : JSON.stringify(v)); renameSync(`${to}.new`, to); };
   const read = () => JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8'));
   put('state.json', { mount: 'aaaaaa', born: '1', label: 'Leads only', on: false, ...state });
@@ -30,14 +30,10 @@ export async function openWorld(state = {}, { socket = true, files = {} } = {}) 
   mkdirSync(join(dir, 'bin')); mkdirSync(join(dir, 'home/.config'), { recursive: true }); 
   // Only when asked: it makes this the live profile, which refuses every shot.
   if (state.homeIsLive) symlinkSync(dir, join(dir, 'home/.config/herdr-app')); mkdirSync(join(dir, 'tmp'));
-  chmodSync(at('../fake-herdr-app.mjs'), 0o755);
-  symlinkSync(at('../fake-herdr-app.mjs'), join(dir, 'bin/herdr-app'));
-  // Also a link: macOS checks each newly written program before its first run, which can take seconds and hold up others.
-  if (state.herdr) symlinkSync(at('../fake-herdr-app.mjs'), join(dir, 'bin/herdr'));
+  const loads = install(join(dir, 'bin/herdr-app'));
+  if (state.herdr) install(join(dir, 'bin/herdr'));
   const server = socket && !state.closed ? await serve(dir) : null;
-  const env = { PATH: [join(dir, 'bin'), dirname(process.execPath), '/usr/bin', '/bin'].join(':'), HOME: join(dir, 'home'), TMPDIR: join(dir, 'tmp'), FAKE: dir, HERDR_APP_HOME: dir, HC_TERMINAL_ID: 't1', HC_SESSION: 'x' };
-  // The fake's first run in a new world can take seconds on macOS, longer than a snap waits. Later ones don't.
-  spawnSync('herdr-app', ['warm'], { env });
+  const env = { PATH: [join(dir, 'bin'), dirname(process.execPath), '/usr/bin', '/bin'].join(':'), HOME: join(dir, 'home'), TMPDIR: join(dir, 'tmp'), FAKE: dir, HERDR_APP_HOME: dir, HC_TERMINAL_ID: 't1', HC_SESSION: 'x', ...loads };
   const priv = () => { const n = readdirSync(join(dir, 'tmp')).find((x) => x.startsWith('herdr-ctl-')); return n && join(dir, 'tmp', n); };
 
   /** Starts a step. `child` can be sent a signal; `done` resolves to its output. */
