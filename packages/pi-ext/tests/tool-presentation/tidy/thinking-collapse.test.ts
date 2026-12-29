@@ -148,6 +148,34 @@ test("visible output between messages breaks the run", () => {
 	}
 });
 
+test("a plain container between messages breaks the run only when it draws something", () => {
+	const between = new Container();
+	const { tui, chat } = screen(assistant([think()]), between, assistant([think()]));
+	create().attach(tui);
+	assert.deepEqual(shown(chat), ["Thinking... ×2"]);
+	between.addChild(block("card"));
+	assert.deepEqual(shown(chat), ["Thinking...", "card", "Thinking..."]);
+	between.clear();
+	assert.deepEqual(shown(chat), ["Thinking... ×2"]);
+});
+
+test("folds with the child record of Pi 1.10 and of Pi 1.11", () => {
+	const recorders: ((parts: string[][]) => object)[] = [
+		(parts) => ({ parts }),
+		(parts) => ({ entries: parts.map((lines) => ({ kind: "lines", lines })) }),
+	];
+	for (const record of recorders) {
+		const { tui, chat } = screen(assistant([think()]), folded(), assistant([think()]), block("card"), assistant([think()]));
+		(chat as any).render = function (width: number) {
+			const parts = this.children.map((child: any) => child.render(width));
+			this.childLines = { children: [...this.children], ...record(parts) };
+			return parts.flat();
+		};
+		create().attach(tui);
+		assert.deepEqual(shown(chat), ["Thinking... ×2", "card", "Thinking..."]);
+	}
+});
+
 test("a click expands the whole run, a second click folds it, and rows below stay aligned", () => {
 	const below = block("below");
 	const { tui, chat } = screen(assistant([think("a"), call(), think("b")]), folded(), assistant([think("c")]), folded(), assistant([think("d")]), below);

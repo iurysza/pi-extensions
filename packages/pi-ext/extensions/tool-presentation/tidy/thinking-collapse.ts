@@ -1,7 +1,7 @@
 /**
  * One `Thinking... ×N` line instead of a stack of `Thinking...` lines, display only.
  *
- * With hidden thinking, Pi 1.10 stacks placeholders in two ways:
+ * With hidden thinking, Pi stacks placeholders in two ways:
  *
  * 1. Inside one message. AssistantMessageComponent merges adjacent thinking blocks, but a tool call
  *    between them splits the run, although tool calls are drawn elsewhere. We give Pi's own
@@ -36,9 +36,14 @@ type Update = (this: AssistantMessage, message: Message, isStreaming?: boolean) 
 type Render = (this: any, width: number) => Lines;
 type AssistantProto = { updateContent: Update; render: Render; [HOOK]?: ProtoHook };
 
+/** Pi 1.11 keeps a nested plain container as its own child lines instead of joined lines. */
+type LayoutEntry = { kind: "lines"; lines: Lines } | { kind: "nested"; childLines: { height: number } };
+/** Pi's private record of what each child drew: `parts` up to Pi 1.10, `entries` from 1.11. */
+type ChildLayout = { children: any[]; parts?: Lines[]; entries?: LayoutEntry[] };
+
 type ChatContainer = {
 	children: any[];
-	childLines?: { children: any[]; parts: Lines[] };
+	childLines?: ChildLayout;
 	render(width: number): Lines;
 	[HOOK]?: ChatHook;
 };
@@ -143,6 +148,13 @@ function decorate(component: AssistantMessage, counts: number[], previous: Hidde
 	});
 }
 
+/** Rows each child drew in the last render, or undefined when Pi's record has an unknown shape. */
+function childHeights(layout: ChildLayout | undefined): number[] | undefined {
+	const heights = layout?.entries?.map((entry) => entry.kind === "nested" ? entry.childLines.height : entry.lines.length)
+		?? layout?.parts?.map((lines) => lines.length);
+	return heights && heights.length === layout?.children?.length ? heights : undefined;
+}
+
 function setRun(run: AssistantMessage[]): boolean {
 	const states = run.map((component) => component[HIDDEN_THINKING]!);
 	const total = states.reduce((sum, state) => sum + state.count, 0);
@@ -175,7 +187,8 @@ const view: View = {
 	},
 	regroup(chat) {
 		const layout = chat.childLines;
-		if (!layout || !Array.isArray(layout.parts) || layout.parts.length !== layout.children?.length) return false;
+		const heights = childHeights(layout);
+		if (!layout || !heights) return false;
 		let changed = false;
 		let run: AssistantMessage[] = [];
 		const flush = () => {
@@ -184,7 +197,7 @@ const view: View = {
 		};
 		layout.children.forEach((child, index) => {
 			if (child[HIDDEN_THINKING]?.pure) run.push(child);
-			else if (layout.parts[index]!.length > 0) flush();
+			else if (heights[index]! > 0) flush();
 		});
 		flush();
 		return changed;
