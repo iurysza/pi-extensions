@@ -71,19 +71,20 @@ describe("Cursor ripgrep path", () => {
 		}
 	});
 
-	it("locks installed @cursor/sdk 1.5.2 Agent.create ripgrep contract", () => {
+	it("locks installed @cursor/sdk 1.7.0 Agent.create ripgrep contract", () => {
 		const require = createRequire(import.meta.url);
 		const sdkEntry = require.resolve("@cursor/sdk");
 		const sdkRoot = join(dirname(sdkEntry), "..", "..");
 		const sdkPackage = JSON.parse(readFileSync(join(sdkRoot, "package.json"), "utf8")) as { version: string };
-		expect(sdkPackage.version).toBe("1.5.2");
+		expect(sdkPackage.version).toBe("1.7.0");
 
 		// Agent.create lives in the local-runtime chunk.
 		const bundle = readCursorSdkEsmBundleContaining("CURSOR_RIPGREP_PATH", "configureRipgrepPath: path must not be empty");
 
 		// Absolute CURSOR_RIPGREP_PATH wins; otherwise the SDK searches, then configureRipgrepPath().
-		expect(bundle).toContain(
-			'v=process.env.CURSOR_RIPGREP_PATH;g=v&&(0,i.isAbsolute)(v)?v:(0,Qz.hQ)({binaryName:w,excludedWorkspaceDir:p}),g||(g=(0,Vo.xS)()),g&&(0,Vo.J)(g)',
+		// Backreferences pin the data flow; the minified names change with every SDK build.
+		expect(bundle).toMatch(
+			/([\w$]+)=process\.env\.CURSOR_RIPGREP_PATH;([\w$]+)=\1&&\(0,[\w$]+\.isAbsolute\)\(\1\)\?\1:\(0,[\w$]+\.[\w$]+\)\(\{binaryName:[\w$]+,excludedWorkspaceDir:[\w$]+\}\),\2\|\|\(\2=\(0,([\w$]+)\.[\w$]+\)\(\)\),\2&&\(0,\3\.[\w$]+\)\(\2\)/,
 		);
 		expect(bundle).toContain('throw new Error("configureRipgrepPath: path must not be empty")');
 		expect(bundle).toContain("Ripgrep path not configured. Call configureRipgrepPath() at startup.");

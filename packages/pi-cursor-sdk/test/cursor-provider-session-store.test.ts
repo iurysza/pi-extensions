@@ -5,10 +5,10 @@ import { __testUtils as cursorSessionScopeTestUtils } from "../src/cursor-sessio
 import { buildCursorSessionStateRoot } from "../src/cursor-session-store.js";
 import {
 	collectEvents,
+	getCreatedAgentOptions,
 	makeContext,
 	makeModel,
 	mockCreatedAgent,
-	mockedCreate,
 	mockedCreateAgentPlatform,
 	mockedMessagesList,
 	resetCursorProviderTestState,
@@ -41,7 +41,7 @@ describe("streamCursor session store", () => {
 			workspaceRef: process.cwd(),
 			stateRoot: toNamespacedPath(buildCursorSessionStateRoot("/tmp/cursor-sdk-state", scopeKey, true)),
 		});
-		expect(mockedCreate.mock.calls[0][0].local?.store).toBe(store);
+		expect(getCreatedAgentOptions().local?.store).toBe(store);
 		expect(mockedMessagesList).toHaveBeenCalledWith("agent-1", expect.objectContaining({ store }));
 		expect(mockedCreateAgentPlatform).toHaveBeenCalledWith(expect.objectContaining({ localStore: store }));
 	});

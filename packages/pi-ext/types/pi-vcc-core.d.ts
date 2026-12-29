@@ -1,4 +1,4 @@
-/** Mirrors SectionData in @sting8k/pi-vcc 0.12.1 (src/sections.ts). */
+/** Mirrors SectionData in @sting8k/pi-vcc 0.13.2 (src/sections.ts). */
 export interface VccSections {
 	filesAndChanges: string[];
 	commits: string[];

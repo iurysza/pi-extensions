@@ -3,6 +3,7 @@ import { CURSOR_HTTP1_ENV } from "../src/cursor-config.js";
 import { streamCursor } from "../src/cursor-provider.js";
 import {
 	collectEvents,
+	getCreatedAgentOptions,
 	makeContext,
 	makeModel,
 	mockCreatedAgent,
@@ -55,7 +56,7 @@ describe("Cursor provider HTTP/1.1 transport", () => {
 		await collectEvents(streamCursor(makeModel("gpt-5.5@1m"), makeContext(), { apiKey: "test-key" }));
 
 		expect(mockedConfigureCursor).not.toHaveBeenCalled();
-		expect(mockedCreate.mock.calls[0][0].local).toMatchObject({
+		expect(getCreatedAgentOptions().local).toMatchObject({
 			cwd: process.cwd(),
 			settingSources: ["all"],
 			store: expect.any(Object),

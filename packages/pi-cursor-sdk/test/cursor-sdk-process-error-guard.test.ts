@@ -367,8 +367,8 @@ describe("Cursor SDK process error guard", () => {
 		expect(localRuntimeBundle).toContain('this.name="WriteIterableClosedError"');
 		expect(localRuntimeBundle).toContain('"WritableIterable is closed"');
 		expect(localRuntimeBundle).toContain('SimpleControlledExecManager');
-		expect(localRuntimeBundle).toContain('catch(e){if(u||e instanceof p.W2)return;');
-		expect(localRuntimeBundle).toContain('await d(new h.$Y({message:{case:"throw"');
+		expect(localRuntimeBundle).toMatch(/catch\(e\)\{if\([\w$]+\|\|e instanceof [\w$]+\.[\w$]+\)return;/);
+		expect(localRuntimeBundle).toMatch(/await [\w$]+\(new [\w$]+\.\$Y\(\{message:\{case:"throw"/);
 	});
 
 	it("contains delayed exact SDK failures after the provider-turn guard is disposed in real Node", () => {
@@ -685,28 +685,34 @@ setTimeout(() => {
 
 	it("tracks the installed Cursor SDK local-executor stdin write contract", () => {
 		const shellExecBundle = readCursorSdkEsmBundleContaining("writeCommandHookStdinPayload", "Shell stdin not available");
-		// Background-shell writes still reject callback errors without attaching a
-		// stdin error listener. 1.5.2 still rejects callback errors without attaching one.
-		expect(shellExecBundle).toContain("r.stdin.write(e,(e=>{e?n(e):t(void 0)}))");
-		expect(shellExecBundle).toContain("r.stdin.write(t,(t=>{t?n(t):e(void 0)}))");
+		// Up to 1.5.2, background-shell writes attached no stdin error listener, so a closed
+		// pipe could reach the process. 1.7.0 attaches one before it writes, and both writes
+		// go through a helper that rejects with the write error.
 		const writeStart = shellExecBundle.indexOf("async writeStdin(e,t){");
-		const writeEnd = shellExecBundle.indexOf("new WeakMap", writeStart);
 		expect(writeStart).toBeGreaterThan(-1);
-		expect(writeEnd).toBeGreaterThan(writeStart);
-		expect(shellExecBundle.slice(writeStart, writeEnd)).not.toMatch(/\.(?:on|once)\("error"/);
+		const writeStdin = shellExecBundle.slice(writeStart, writeStart + 700);
+		const listener = writeStdin.indexOf('e.on("error",(e=>{');
+		const writeHelper = writeStdin.match(/await ([\w$]+)\(o,n\.Buffer\.from\(e\)\),o\.end\(\)\}else await \1\(o,n\.Buffer\.from\(t\)\)/);
+		expect(listener).toBeGreaterThan(-1);
+		expect(writeHelper?.index).toBeGreaterThan(listener);
+		const helperStart = shellExecBundle.indexOf(`async function ${writeHelper![1]}(e,t,r){if(e.writableEnded||e.destroyed)throw new Error("stdin closed")`);
+		expect(helperStart).toBeGreaterThan(-1);
+		expect(shellExecBundle.slice(helperStart, helperStart + 800)).toMatch(/e\.write\(t,\(e=>\{if\([\w$]+\(\),null!=e\)return queueMicrotask\([\w$]+\),void o\(e\);/);
 
 		// 1.2.0 moved shell startup commands to a guarded fd-5 pipe. Hook
 		// payload writes now swallow only the three expected closed-stream errors.
-		expect(shellExecBundle).toContain('function Mn(e){e?.on("error",(()=>{}))}');
-		expect(shellExecBundle).toContain('const r=e.stdio.at(5);r instanceof un.default.Writable&&(Mn(r),r.end(`${t}\\0`))');
-		expect(shellExecBundle).toContain('function jn(e,t){e&&(Mn(e),e.write(t,(()=>{e.destroy()})))}');
+		const swallowErrors = shellExecBundle.match(/function ([\w$]+)\(e\)\{e\?\.on\("error",\(\(\)=>\{\}\)\)\}/)?.[1];
+		expect(swallowErrors).toBeDefined();
+		expect(shellExecBundle).toMatch(/const r=e\.stdio\.at\(5\);r instanceof [\w$]+\.default\.Writable&&\(/);
+		expect(shellExecBundle).toContain(`.default.Writable&&(${swallowErrors}(r),r.end(\`\${t}\\0\`))`);
+		expect(shellExecBundle).toContain(`(e,t){e&&(${swallowErrors}(e),e.write(t,(()=>{e.destroy()})))}`);
 		const hookStart = shellExecBundle.indexOf("async writeCommandHookStdinPayload(e,t){");
 		const hookEnd = shellExecBundle.indexOf("updateConfig(e){", hookStart);
 		expect(hookStart).toBeGreaterThan(-1);
 		expect(hookEnd).toBeGreaterThan(hookStart);
 		const hookWrite = shellExecBundle.slice(hookStart, hookEnd);
 		expect(hookWrite).toContain('e.end(Buffer.from(t,"utf8"))');
-		expect(hookWrite).toContain('await(0,ip.finished)(e)');
+		expect(hookWrite).toMatch(/await\(0,[\w$]+\.finished\)\(e\)/);
 		expect(hookWrite.match(/if\("EPIPE"===t\|\|"ERR_STREAM_DESTROYED"===t\|\|"ERR_STREAM_PREMATURE_CLOSE"===t\)return;throw e/g)).toHaveLength(2);
 		const mcpStdioBundle = readCursorSdkEsmBundleContaining('this._process.stdin?.on("error"');
 		expect(mcpStdioBundle).toContain('this._process.stdin?.on("error",(e=>{this.onerror?.(e)}))');

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	asMockSdkAgent,
 	collectEvents,
+	getCreatedAgentOptions,
 	createPiHarness,
 	getErrorEvent,
 	makeContext,
@@ -45,7 +46,7 @@ describe("Cursor local force consumption", () => {
 		await collectEvents(streamCursor(makeModel("gpt-5.5@1m"), makeContext(), { apiKey: "test-key" }));
 		await collectEvents(streamCursor(makeModel("gpt-5.5@1m"), makeContext(), { apiKey: "test-key" }));
 
-		expect(mockedCreate.mock.calls[0][0].local).not.toHaveProperty("force");
+		expect(getCreatedAgentOptions().local).not.toHaveProperty("force");
 		expect(mockSend.mock.calls[0]?.[1]).toMatchObject({ local: { force: true } });
 		expect(mockSend.mock.calls[0]?.[1]).not.toHaveProperty("idempotencyKey");
 		expect(mockSend.mock.calls[1]?.[1]).not.toHaveProperty("local");

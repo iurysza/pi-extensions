@@ -153,7 +153,7 @@ describe("Cursor MCP timeout override", () => {
 	it("tracks the installed Cursor SDK MCP callTool timeout seam", () => {
 		const sdkMcpBundle = readCursorSdkEsmBundleContaining(
 			'withName("McpSdkClient.callTool")',
-			"this.client.callTool(e,void 0,n)",
+			"e.callTool(t,void 0,i)",
 		);
 		const sdkProtocolBundle = readCursorSdkEsmBundleContaining(
 			'this.request({method:"initialize"',
@@ -161,20 +161,25 @@ describe("Cursor MCP timeout override", () => {
 		);
 
 		expect(sdkMcpBundle).toContain('withName("McpSdkClient.callTool")');
-		// 1.5.2 still forwards request options and the abort signal through sendToolCall.
+		// 1.7.0 passes the live client into sendToolCall, so a lost MCP session can be reopened mid-call.
+		// It still forwards request options and the abort signal, and sets no timeout of its own.
 		// Output-schema passthrough is opt-in; the default branch remains client.callTool.
-		expect(sdkMcpBundle).toContain("this.sendToolCall({name:t,arguments:r},d.signal)");
-		expect(sdkMcpBundle).toContain("sendToolCall(e,t){const r=this._toolCallRequestOptions?.(e.name),n={...r,signal:void 0===r?.signal?t:AbortSignal.any([r.signal,t])}");
-		expect(sdkMcpBundle).toContain('!0===this._toolCallOutputSchemaPassthrough?.()?this.client.request({method:"tools/call",params:e},xA.TF,n):this.client.callTool(e,void 0,n)');
+		expect(sdkMcpBundle).toContain("this.sendToolCall(o,{name:t,arguments:r,...this.runMetaOf(e,n)},d.signal)");
+		expect(sdkMcpBundle).toContain("sendToolCall(e,t,r){const n=this._toolCallRequestOptions?.(t.name);let o,s=r;");
+		expect(sdkMcpBundle).toContain('e.addEventListener("abort",c,{once:!0}),r.addEventListener("abort",l,{once:!0})');
+		expect(sdkMcpBundle).toContain("const i={...n,signal:s}");
+		expect(sdkMcpBundle).toMatch(/!0===this\._toolCallOutputSchemaPassthrough\?\.\(\)\?e\.request\(\{method:"tools\/call",params:t\},[\w$]+\.TF,i\):e\.callTool\(t,void 0,i\)/);
 		expect(sdkMcpBundle).toContain('withName("McpSdkClient.getTools")');
 		// Paginated discovery still uses Client.listTools, now inside a schema-repair helper.
 		expect(sdkMcpBundle).toContain('async function(e,t,r){try{const r=await e.listTools({cursor:t});return{tools:r.tools,nextCursor:r.nextCursor');
-		expect(sdkMcpBundle).toContain('}(this.client,t,((e,t,n)=>{');
+		expect(sdkMcpBundle).toContain('}(e,n,((e,t,n)=>{');
 		expect(sdkProtocolBundle).toContain('this.request({method:"initialize"');
 		expect(sdkProtocolBundle).toContain('_setupTimeout(e,t,s,n,r=!1)');
 		expect(sdkProtocolBundle).toContain('timeoutId:setTimeout(n,t)');
-		expect(sdkProtocolBundle).toContain('const g=s?.timeout??6e4;this._setupTimeout(p,g,s?.maxTotalTimeout');
-		expect(sdkProtocolBundle).toContain('async listTools(e,t){const s=await this.request({method:"tools/list",params:e},a.WT,t)');
+		expect(sdkProtocolBundle).toMatch(/const ([\w$]+)=s\?\.timeout\?\?l;this\._setupTimeout\([\w$]+,\1,s\?\.maxTotalTimeout/);
+		// The default moved into a module constant. The override matches this exact delay.
+		expect(sdkProtocolBundle).toMatch(/const l=6e4;class [\w$]+\{constructor\(e\)\{this\._options=e,this\._requestMessageId=0/);
+		expect(sdkProtocolBundle).toContain('async listTools(e,t){const s=await this.request({method:"tools/list",params:e},r.WT,t)');
 	});
 
 	it("recognizes the Cursor SDK MCP tool-call timeout stack shape", () => {

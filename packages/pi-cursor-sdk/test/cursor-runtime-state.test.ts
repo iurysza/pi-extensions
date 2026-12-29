@@ -636,7 +636,7 @@ describe("Cursor cloud model selection", () => {
 		}
 
 		expect(mockedCreate.mock.calls.map(([options]) =>
-			options.model?.params?.find((param) => param.id === "fast")?.value,
+			options?.model?.params?.find((param) => param.id === "fast")?.value,
 		)).toEqual(cases.map(({ expected }) => expected));
 	});
 });

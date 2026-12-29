@@ -10,6 +10,7 @@ import {
 	makeContext,
 	makeAssistantMessage,
 	collectEvents,
+	getCreatedAgentOptions,
 	getErrorEvent,
 	getTextEndEvent,
 	mockCreatedAgent,
@@ -55,7 +56,7 @@ describe("streamCursor prompt and model config", () => {
 
 		await collectEvents(streamCursor(makeModel("gpt-5.5@1m"), makeContext(), { apiKey: "test-key" }));
 
-		expect(mockedCreate.mock.calls[0][0].local).toMatchObject({
+		expect(getCreatedAgentOptions().local).toMatchObject({
 			cwd: process.cwd(),
 			settingSources: ["all"],
 			store: expect.any(Object),
@@ -105,7 +106,7 @@ describe("streamCursor prompt and model config", () => {
 
 		await collectEvents(streamCursor(makeModel("gpt-5.5@1m"), makeContext(), { apiKey: "test-key" }));
 
-		expect(mockedCreate.mock.calls[0][0].local).toMatchObject({ autoReview: true, sandboxOptions: { enabled: true } });
+		expect(getCreatedAgentOptions().local).toMatchObject({ autoReview: true, sandboxOptions: { enabled: true } });
 	});
 
 	it("passes trusted project local safety config into Agent.create", async () => {
@@ -133,7 +134,7 @@ describe("streamCursor prompt and model config", () => {
 			rmSync(root, { recursive: true, force: true });
 		}
 
-		expect(mockedCreate.mock.calls[0][0].local).toMatchObject({ cwd, autoReview: true, sandboxOptions: { enabled: true } });
+		expect(getCreatedAgentOptions().local).toMatchObject({ cwd, autoReview: true, sandboxOptions: { enabled: true } });
 	});
 
 	it("lets CLI local safety flags override disabled env/config", async () => {
@@ -156,7 +157,7 @@ describe("streamCursor prompt and model config", () => {
 
 		await collectEvents(streamCursor(makeModel("gpt-5.5@1m"), makeContext(), { apiKey: "test-key" }));
 
-		expect(mockedCreate.mock.calls[0][0].local).toMatchObject({ autoReview: true, sandboxOptions: { enabled: true } });
+		expect(getCreatedAgentOptions().local).toMatchObject({ autoReview: true, sandboxOptions: { enabled: true } });
 	});
 
 	it.each([
@@ -232,13 +233,13 @@ describe("streamCursor prompt and model config", () => {
 		const events = await collectEvents(streamCursor(makeModel("gpt-5.5@1m"), context, { apiKey: "test-key" }));
 
 		expect(getTextEndEvent(events).content).toBe("cloud done");
-		expect(mockedCreate.mock.calls[0][0]).toMatchObject({
+		expect(getCreatedAgentOptions()).toMatchObject({
 			apiKey: "test-key",
 			cloud: {},
 			mode: "agent",
 		});
-		expect(mockedCreate.mock.calls[0][0]).not.toHaveProperty("local");
-		expect(mockedCreate.mock.calls[0][0]).not.toHaveProperty("mcpServers");
+		expect(getCreatedAgentOptions()).not.toHaveProperty("local");
+		expect(getCreatedAgentOptions()).not.toHaveProperty("mcpServers");
 		expect(mockSend.mock.calls[0]?.[1]).toMatchObject({ mode: "agent" });
 		expect(mockSend.mock.calls[0]?.[1]).not.toHaveProperty("local");
 		expect(mockSend.mock.calls[0]?.[1]).not.toHaveProperty("cloud");
@@ -274,7 +275,7 @@ describe("streamCursor prompt and model config", () => {
 
 		await collectEvents(streamCursor(makeModel("gpt-5.5@1m"), makeContext(), { apiKey: "test-key" }));
 
-		expect(mockedCreate.mock.calls[0][0]).toMatchObject({
+		expect(getCreatedAgentOptions()).toMatchObject({
 			cloud: {
 				env: { type: "machine", name: "large-runner" },
 				autoCreatePR: true,
@@ -312,7 +313,7 @@ describe("streamCursor prompt and model config", () => {
 
 		await collectEvents(streamCursor(makeModel("gpt-5.5@1m"), makeContext(), { apiKey: "test-key" }));
 
-		expect(mockedCreate.mock.calls[0][0]).toMatchObject({
+		expect(getCreatedAgentOptions()).toMatchObject({
 			cloud: {
 				env: { type: "pool", name: "gpu-pool" },
 				autoCreatePR: true,
@@ -341,7 +342,7 @@ describe("streamCursor prompt and model config", () => {
 
 		await collectEvents(streamCursor(makeModel("gpt-5.5@1m"), makeContext(), { apiKey: "test-key" }));
 
-		expect(mockedCreate.mock.calls[0][0]).toMatchObject({ name: "Cloud status slice" });
+		expect(getCreatedAgentOptions()).toMatchObject({ name: "Cloud status slice" });
 	});
 
 	it("does not drain a pending local live run before cloud preflight", async () => {
