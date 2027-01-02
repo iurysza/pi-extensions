@@ -7,7 +7,10 @@ import { afterEach, test } from "vitest";
 import {
 	BLOCKED_NATIVE_TOOLS_GROUP,
 	BLOCKED_NATIVE_TOOLS_MATCHER,
+	NATIVE_EDIT_TOOLS,
+	NATIVE_WRITE_TOOLS,
 	agyHomeStagingDir,
+	extraBlockedNativeToolsForPi,
 	removeStagedAgyHome,
 	stageAgyHome,
 	sweepStagedAgyHomes,
@@ -179,4 +182,63 @@ test("ACP blank-slate home installs blocked-tools PreToolUse hook that denies in
 	const sched = runHook("schedule");
 	assert.equal(sched.decision, "deny");
 	assert.match(sched.reason, /background wake-ups/);
+});
+
+test("normal sessions (edit & write active): native edit_file and write_file remain allowed", () => {
+	const { geminiHome, parentDir } = fixture();
+	const extra = extraBlockedNativeToolsForPi(["read", "bash", "edit", "write", "grep", "find", "ls"]);
+	assert.deepEqual(extra, []);
+
+	const staged = stageAgyHome({ geminiHome, parentDir, extraBlockedTools: extra });
+	const hooks = JSON.parse(fs.readFileSync(path.join(staged, "config", "hooks.json"), "utf8")) as Record<
+		string,
+		{ enabled?: boolean; PreToolUse?: Array<{ matcher?: string }> }
+	>;
+	const matcher = hooks[BLOCKED_NATIVE_TOOLS_GROUP]?.PreToolUse?.[0]?.matcher ?? "";
+	assert.equal(matcher, BLOCKED_NATIVE_TOOLS_MATCHER);
+	const matchedTools = new Set(matcher.split("|"));
+	for (const tool of [...NATIVE_EDIT_TOOLS, ...NATIVE_WRITE_TOOLS, "read_file", "run_command"]) {
+		assert.equal(matchedTools.has(tool), false, `${tool} must remain allowed in normal sessions`);
+	}
+});
+
+test("read-only / Lead sessions (edit & write excluded): native edit_file/write_file are blocked while read_file and run_command remain allowed", () => {
+	const { geminiHome, parentDir } = fixture();
+	const extra = extraBlockedNativeToolsForPi(["read", "bash", "grep", "find", "ls"]);
+	assert.deepEqual(extra, [...NATIVE_EDIT_TOOLS, ...NATIVE_WRITE_TOOLS]);
+
+	const staged = stageAgyHome({ geminiHome, parentDir, extraBlockedTools: extra });
+	const hooks = JSON.parse(fs.readFileSync(path.join(staged, "config", "hooks.json"), "utf8")) as Record<
+		string,
+		{ enabled?: boolean; PreToolUse?: Array<{ matcher?: string }> }
+	>;
+	const matcher = hooks[BLOCKED_NATIVE_TOOLS_GROUP]?.PreToolUse?.[0]?.matcher ?? "";
+	const matchedTools = new Set(matcher.split("|"));
+
+	for (const tool of [...NATIVE_EDIT_TOOLS, ...NATIVE_WRITE_TOOLS]) {
+		assert.equal(matchedTools.has(tool), true, `${tool} must be matched by PreToolUse hook when excluded`);
+	}
+	assert.equal(matchedTools.has("read_file"), false, "read_file must remain allowed");
+	assert.equal(matchedTools.has("run_command"), false, "run_command must remain allowed");
+
+	const scriptPath = path.join(staged, "config", "pi-blocked-tools-hook.js");
+	const runHook = (name: string) =>
+		JSON.parse(
+			execFileSync(process.execPath, [scriptPath], {
+				input: JSON.stringify({ toolCall: { name, args: {} } }),
+				encoding: "utf8",
+			}),
+		) as { decision: string; reason: string };
+
+	const edit = runHook("edit_file");
+	assert.equal(edit.decision, "deny");
+	assert.match(edit.reason, /read-only|edit tools are excluded/i);
+
+	const write = runHook("write_file");
+	assert.equal(write.decision, "deny");
+	assert.match(write.reason, /read-only|write tools are excluded/i);
+
+	// Partial exclusions map independently.
+	assert.deepEqual(extraBlockedNativeToolsForPi(["read", "bash", "edit"]), [...NATIVE_WRITE_TOOLS]);
+	assert.deepEqual(extraBlockedNativeToolsForPi(["read", "bash", "write"]), [...NATIVE_EDIT_TOOLS]);
 });

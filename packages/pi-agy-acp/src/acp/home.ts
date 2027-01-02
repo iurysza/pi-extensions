@@ -31,6 +31,31 @@ export const BLOCKED_NATIVE_TOOLS = [
 
 export const BLOCKED_NATIVE_TOOLS_MATCHER = BLOCKED_NATIVE_TOOLS.join("|");
 
+/** Native agy tools corresponding to Pi's `edit` tool. */
+export const NATIVE_EDIT_TOOLS = [
+	"edit_file",
+	"replace_file_content",
+	"multi_replace_file_content",
+] as const;
+
+/** Native agy tools corresponding to Pi's `write` tool. */
+export const NATIVE_WRITE_TOOLS = [
+	"write_file",
+	"write_to_file",
+	"create_file",
+] as const;
+
+/** Map Pi's active tool list to extra native agy tools that should be blocked
+ *  at PreToolUse. Only maps Pi's `edit`/`write` exclusions to native agy
+ *  edit/write tools; never blocks `read_file` or `run_command`. */
+export function extraBlockedNativeToolsForPi(activeTools: readonly string[]): string[] {
+	const active = new Set(activeTools);
+	const extra: string[] = [];
+	if (!active.has("edit")) extra.push(...NATIVE_EDIT_TOOLS);
+	if (!active.has("write")) extra.push(...NATIVE_WRITE_TOOLS);
+	return extra;
+}
+
 /** Self-contained plain-JS PreToolUse hook (no ESM / no top-level await so
  *  Node 22 runs it without a package.json beside it). Denies blocked native
  *  tools immediately and steers the model to the matching Pi bridge tool. */
@@ -60,6 +85,18 @@ export function blockedToolsHookSource(): string {
 		name === "swarm"
 	) {
 		reason = \`Native agy delegation tool "\${name}" is disabled inside Pi because native agy subagents are invisible to Pi. Use Pi's Agent or SubagentWorkflow via bridge_tool_info + bridge_call_tool instead, or do the work directly if delegation tools are not available.\`;
+	} else if (
+		name === "edit_file" ||
+		name === "replace_file_content" ||
+		name === "multi_replace_file_content"
+	) {
+		reason = \`Native agy tool "\${name}" is blocked because this session is read-only / edit tools are excluded in Pi. Do not edit files directly; inspect with read_file or delegate changes.\`;
+	} else if (
+		name === "write_file" ||
+		name === "write_to_file" ||
+		name === "create_file"
+	) {
+		reason = \`Native agy tool "\${name}" is blocked because this session is read-only / write tools are excluded in Pi. Do not write files directly; inspect with read_file or delegate changes.\`;
 	} else {
 		reason = \`Native agy tool "\${name || "unknown"}" is disabled inside Pi.\`;
 	}
@@ -75,17 +112,18 @@ export function blockedToolsHookSource(): string {
  *  In blank-slate mode the staged config dir starts empty, so this hook is
  *  the only global hook loaded by `agy acp` (approval-gate hooks may later
  *  merge an additional group via `mergeGateGroupIntoAcpHome`). */
-function installBlockedToolsHook(stagedConfigDir: string): void {
+function installBlockedToolsHook(stagedConfigDir: string, extraBlockedTools?: readonly string[]): void {
 	const scriptPath = path.join(stagedConfigDir, "pi-blocked-tools-hook.js");
 	fs.writeFileSync(scriptPath, blockedToolsHookSource(), { mode: 0o700 });
 
+	const blocked = [...new Set<string>([...BLOCKED_NATIVE_TOOLS, ...(extraBlockedTools ?? [])])];
 	const hooksPath = path.join(stagedConfigDir, "hooks.json");
 	const hooks = {
 		[BLOCKED_NATIVE_TOOLS_GROUP]: {
 			enabled: true,
 			PreToolUse: [
 				{
-					matcher: BLOCKED_NATIVE_TOOLS_MATCHER,
+					matcher: blocked.join("|"),
 					hooks: [
 						{
 							type: "command",
@@ -103,6 +141,9 @@ function installBlockedToolsHook(stagedConfigDir: string): void {
 export interface StageAgyHomeOptions {
 	geminiHome?: string;
 	parentDir?: string;
+	/** Additional native agy tools to block at PreToolUse (e.g. native edit/write
+	 *  tools when Pi excludes `edit`/`write`). */
+	extraBlockedTools?: readonly string[];
 }
 
 /** Stage a blank-slate `--gemini-dir` for Pi-hosted `agy acp` sessions.
@@ -126,7 +167,7 @@ export function stageAgyHome(opts: StageAgyHomeOptions = {}): string {
 		const appData = path.join(geminiHome, "antigravity-cli");
 		if (fs.existsSync(appData)) linkDirectory(appData, path.join(staged, "antigravity-cli"));
 
-		installBlockedToolsHook(stagedConfigDir);
+		installBlockedToolsHook(stagedConfigDir, opts.extraBlockedTools);
 		return staged;
 	} catch (err) {
 		fs.rmSync(staged, { recursive: true, force: true });

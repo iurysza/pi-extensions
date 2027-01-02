@@ -21,6 +21,7 @@ import {
 	ToolRoundTrips,
 	buildFullPrompt,
 	createStreamSimple,
+	excludedNativeToolsNote,
 } from "../src/provider.js";
 import { SessionStore } from "../src/sessions.js";
 import type { DriverTurnRequest, TurnDriver } from "../src/driver-types.js";
@@ -484,6 +485,77 @@ test("factory gating: bridgeTools=all emits CODEMODE_DIRECT_NOTE iff codemode is
 		} finally {
 			fs.rmSync(active.dir, { recursive: true, force: true });
 			fs.rmSync(inactive.dir, { recursive: true, force: true });
+		}
+	});
+});
+
+test("excluded edit/write tools append explicit runtime notice even when vendor-model-context is present", async () => {
+	const withVendor = [
+		SYS,
+		"<addendum>",
+		"<!-- vendor-model-context:start -->",
+		"- You are running via `agy acp` inside Pi. Use read_file, edit_file, write_file, run_command.",
+		"<!-- vendor-model-context:end -->",
+		"</addendum>",
+	].join("\n");
+
+	// Normal session: no exclusion notice.
+	const normal = buildFullPrompt(withVendor, "", "hello", { nativeTools: true });
+	assert.equal(normal.includes("Write tools disabled"), false);
+	assert.equal(normal.includes("Edit tools disabled"), false);
+
+	// Read-only / Lead session: notice overrides static vendor-model-context.
+	const readOnly = buildFullPrompt(withVendor, "", "hello", {
+		nativeTools: true,
+		excludeNativeEdit: true,
+		excludeNativeWrite: true,
+	});
+	assert.ok(readOnly.includes(excludedNativeToolsNote(true, true)));
+	assert.match(readOnly, /edit_file.*write_file.*blocked by hook/);
+	assert.match(readOnly, /Use read_file and run_command/);
+
+	// Factory-level check: hasActiveTool excluding edit & write emits the notice.
+	const mkHarness = (active: string[]): Harness => {
+		const seen: { opts?: DriverTurnRequest } = {};
+		const driver: TurnDriver = {
+			run: async (opts: DriverTurnRequest) => {
+				seen.opts = opts;
+				return {
+					id: "fake-turn",
+					outcome: Promise.resolve({
+						status: "OK",
+						response: "ok",
+						finished: true,
+						aborted: false,
+						conversationId: "conv-ro-note",
+					}),
+					next: async () => null,
+					pushExternal: () => {},
+				};
+			},
+		} as unknown as TurnDriver;
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-ro-note-"));
+		const streamSimple = createStreamSimple({
+			entries: [{ id: "gemini-flash", full: "gemini-3.6-flash" }],
+			store: new SessionStore(path.join(dir, "sessions.json")),
+			driver,
+			roundTrips: new ToolRoundTrips(driver),
+			hasActiveTool: (name) => active.includes(name),
+		});
+		return { seen, streamSimple, dir };
+	};
+
+	await withEnv({ AGY_SYSTEM_PROMPT: "on", AGY_BRIDGE_TOOLS: "all", AGY_BRIDGE_BUILTINS: undefined }, async () => {
+		const full = mkHarness(["read", "bash", "edit", "write"]);
+		const lead = mkHarness(["read", "bash"]);
+		try {
+			await runTurn(full, "hello", withVendor);
+			await runTurn(lead, "hello", withVendor);
+			assert.equal(String(full.seen.opts?.prompt).includes("Write tools disabled"), false);
+			assert.ok(String(lead.seen.opts?.prompt).includes(excludedNativeToolsNote(true, true)));
+		} finally {
+			fs.rmSync(full.dir, { recursive: true, force: true });
+			fs.rmSync(lead.dir, { recursive: true, force: true });
 		}
 	});
 });

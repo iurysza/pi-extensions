@@ -327,6 +327,26 @@ export interface ToolNoteOptions {
 	codemodeDirect?: boolean;
 	acpToolsDirect?: boolean;
 	nativeTools?: boolean;
+	/** Native edit tools are blocked because Pi excludes `edit`. */
+	excludeNativeEdit?: boolean;
+	/** Native write tools are blocked because Pi excludes `write`. */
+	excludeNativeWrite?: boolean;
+}
+
+/** Explicit runtime notice appended when Pi excludes `edit` and/or `write` so
+ *  the model does not attempt blocked native edit/write tools (including when
+ *  a static vendor-model-context block lists them). */
+export function excludedNativeToolsNote(excludeEdit: boolean, excludeWrite: boolean): string {
+	if (excludeEdit && excludeWrite) {
+		return "[Write tools disabled: this Pi session is read-only and excludes edit and write tools. Native edit_file, write_file, replace_file_content, multi_replace_file_content, write_to_file, and create_file are blocked by hook. Use read_file and run_command for read-only inspection and commands.]";
+	}
+	if (excludeEdit) {
+		return "[Edit tools disabled: this Pi session excludes the edit tool. Native edit_file, replace_file_content, and multi_replace_file_content are blocked by hook.]";
+	}
+	if (excludeWrite) {
+		return "[Write tools disabled: this Pi session excludes the write tool. Native write_file, write_to_file, and create_file are blocked by hook.]";
+	}
+	return "";
 }
 
 export function buildFullPrompt(
@@ -354,15 +374,21 @@ export function buildFullPrompt(
 function toolNotes(options?: ToolNoteOptions, systemPrompt?: string): string {
 	// codemodeOnly wins: that catalog has no direct codemode-next-to-native split.
 	const cmDirect = options?.codemodeDirect === true && !options?.codemodeOnly;
+	const excludedNote = excludedNativeToolsNote(
+		options?.excludeNativeEdit === true,
+		options?.excludeNativeWrite === true,
+	);
 	if (options?.nativeTools && !options?.acpToolsDirect && !options?.codemodeOnly) {
-		// A vendor block covers the native-tools guidance, not codemode.
+		// A vendor block covers the native-tools guidance, not codemode or
+		// session-specific read-only tool exclusions.
 		const native = systemPrompt && hasAgyVendorContext(systemPrompt) ? "" : NATIVE_TOOLS_NOTE;
-		return [native, cmDirect ? CODEMODE_DIRECT_NOTE : ""].filter(Boolean).join("\n\n");
+		return [native, cmDirect ? CODEMODE_DIRECT_NOTE : "", excludedNote].filter(Boolean).join("\n\n");
 	}
 	const parts = [TOOL_PRIORITY_NOTE];
 	if (options?.acpToolsDirect) parts.push(ACP_TOOL_NOTE);
 	if (options?.codemodeOnly) parts.push(CODEMODE_NOTE);
 	if (cmDirect) parts.push(CODEMODE_DIRECT_NOTE);
+	if (excludedNote) parts.push(excludedNote);
 	return parts.join("\n\n");
 }
 
@@ -2072,13 +2098,27 @@ const key = sessionKey(options, cwd);
 	// Same staleness window as codemodeNote: a /agy bridge flip re-reads on
 	// the next conversation, the held one keeps its note until then.
 	let acpBashActive = true;
+	let nativeEditActive = true;
+	let nativeWriteActive = true;
 	try {
 		acpBashActive = deps.hasActiveTool?.("bash") ?? true;
+		nativeEditActive = deps.hasActiveTool?.("edit") ?? true;
+		nativeWriteActive = deps.hasActiveTool?.("write") ?? true;
 	} catch {
 		acpBashActive = true;
+		nativeEditActive = true;
+		nativeWriteActive = true;
 	}
 	const acpToolsDirect = config.bridgeTools === "all" && config.bridgeBuiltins && acpBashActive;
 	const nativeTools = !acpToolsDirect && !codemodeNote;
+	const toolNoteOpts: ToolNoteOptions = {
+		codemodeOnly: codemodeNote,
+		codemodeDirect,
+		acpToolsDirect,
+		nativeTools,
+		excludeNativeEdit: !nativeEditActive,
+		excludeNativeWrite: !nativeWriteActive,
+	};
 	const resolveSysPrompt = (): string | undefined => {
 		const raw = getCurrentSystemPrompt(context.messages);
 		if (!raw) return undefined;
@@ -2258,7 +2298,7 @@ const syncTurnRequested = config.handoff === "sync";
 				// coordinator calls throw on invariants: both must fail the turn
 				// visibly, not surface as an unhandled rejection.
 				const input = turn.inputFor({
-					prompt: buildFullPrompt(sys, "", userPrompt ?? "", { codemodeOnly: codemodeNote, codemodeDirect, acpToolsDirect, nativeTools }),
+					prompt: buildFullPrompt(sys, "", userPrompt ?? "", toolNoteOpts),
 					images: syncImages,
 				});
 				turn.bound(key);
@@ -2287,7 +2327,7 @@ const syncTurnRequested = config.handoff === "sync";
 						// history to a fresh conversation; the gate re-opens there.
 						const fresh = turn.loadFailed({
 							prompt:
-								buildFullPrompt(config.systemPrompt ? resolveSysPrompt() : undefined, "", userPrompt ?? "", { codemodeOnly: codemodeNote, codemodeDirect, acpToolsDirect, nativeTools }),
+								buildFullPrompt(config.systemPrompt ? resolveSysPrompt() : undefined, "", userPrompt ?? "", toolNoteOpts),
 							images: syncImages,
 						});
 						// Re-arm the settle: loadFailed invalidated and re-planned
@@ -2407,7 +2447,7 @@ const digestDropped = false;
 						// Both features off: the variant would equal the plain prompt.
 						if (!fbSys && !freshDigest?.text) return undefined;
 						return {
-							prompt: buildFullPrompt(fbSys, "", deliveredPrompt, { codemodeOnly: codemodeNote, codemodeDirect, acpToolsDirect, nativeTools }),
+							prompt: buildFullPrompt(fbSys, "", deliveredPrompt, toolNoteOpts),
 							contextBlock: freshDigest?.text
 								? {
 										uri: `urn:pi-bridge:context-digest/fresh/${messageCount}`,
@@ -2424,7 +2464,7 @@ const digestDropped = false;
 		const fullPrompt =
 			(late.length > 0 && !freshLate
 				? buildLateResultPrompt(late, deliveredPrompt || undefined)
-				: buildFullPrompt(sysPrompt, embeddedDigest ? "" : digestFinal, deliveredPrompt, { codemodeOnly: codemodeNote, codemodeDirect, acpToolsDirect, nativeTools }) +
+				: buildFullPrompt(sysPrompt, embeddedDigest ? "" : digestFinal, deliveredPrompt, toolNoteOpts) +
 					(freshLate ? `\n\n${buildLateResultPrompt(late)}` : ""));
 		if (!syncTurn) {
 			const contextBlock = embeddedDigest

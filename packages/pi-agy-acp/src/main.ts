@@ -56,7 +56,7 @@ import {
 import { detectPermissionGateExtensions, resolveGateMode } from "./approval-detect.js";
 import { hookScriptSource, removeGateHooks, stageGateHooks, sweepWorkspaceGateGroups } from "./approval-hook.js";
 import { AcpDriver } from "./acp/driver.js";
-import { sweepStagedAgyHomes } from "./acp/home.js";
+import { extraBlockedNativeToolsForPi, sweepStagedAgyHomes } from "./acp/home.js";
 import { sweepOrphanAcpProcesses } from "./acp/process-registry.js";
 import { agyAuthenticationMessage, agyMissingMessage, isAgyInstalled } from "./agy-install.js";
 import { createAgySetupOffer } from "./agy-setup.js";
@@ -219,6 +219,13 @@ let agySetupOffer: (() => Promise<void>) | null = null;
 		bin: binary,
 		binArgs: ["acp", "--include-default-customizations=false"],
 		isolateHome: true,
+		extraBlockedNativeTools: () => {
+			try {
+				return extraBlockedNativeToolsForPi(pi.getActiveTools());
+			} catch {
+				return [];
+			}
+		},
 		// Resolved per turn: /agy and AGY_USAGE_ESTIMATE changes apply without
 		// a restart. Without this the driver defaults to "estimate" and the
 		// config knob (incl. "off") is dead.

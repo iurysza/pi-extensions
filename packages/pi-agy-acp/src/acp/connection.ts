@@ -55,6 +55,10 @@ export interface AcpConnectionOptions {
 	binArgs?: string[];
 	/** Native agy only: filter per-pid bridges out of inherited global MCP. */
 	isolateHome?: boolean | { geminiHome?: string; parentDir?: string };
+	/** Additional native agy tools to block in the staged home's PreToolUse
+	 *  hook (e.g. edit_file/write_file when Pi excludes edit/write). Evaluated
+	 *  when staging the ACP home at connection start. */
+	extraBlockedNativeTools?: readonly string[] | (() => readonly string[]);
 	extraEnv?: Record<string, string>;
 	log: (msg: string, data?: unknown) => void;
 	/** Verified `session/update` payloads (post-suppression). */
@@ -302,7 +306,12 @@ export class AcpConnection {
 		if (this.#child) return;
 		const args = [...(this.#opts.binArgs ?? [])];
 		if (this.#opts.isolateHome) {
-			this.#stagedHome = stageAgyHome(typeof this.#opts.isolateHome === "object" ? this.#opts.isolateHome : {});
+			const homeOpts = typeof this.#opts.isolateHome === "object" ? this.#opts.isolateHome : {};
+			const extraBlockedTools =
+				typeof this.#opts.extraBlockedNativeTools === "function"
+					? this.#opts.extraBlockedNativeTools()
+					: this.#opts.extraBlockedNativeTools;
+			this.#stagedHome = stageAgyHome({ ...homeOpts, extraBlockedTools });
 			// Deliver this session's approval gate group into the staged home:
 			// the ACP server honors hooks from config/hooks.json there (issue
 			// #18). No-op when the gate is off. A merge failure must not leak

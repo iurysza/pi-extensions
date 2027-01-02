@@ -9,6 +9,7 @@ import path from "node:path";
 import { test, describe } from "vitest";
 import { fileURLToPath } from "node:url";
 import { AcpConnection, translateError } from "../src/acp/connection.js";
+import { BLOCKED_NATIVE_TOOLS_GROUP, extraBlockedNativeToolsForPi } from "../src/acp/home.js";
 import { JsonRpcResponseError, JsonRpcTimeoutError } from "../src/acp/jsonrpc.js";
 import { gateGroupKey, removeGateHooks, stageGateHooks } from "../src/approval-hook.js";
 import { bridgeMcpConfigDir } from "../src/mcp-server.js";
@@ -128,6 +129,40 @@ test("connection start merges the session's gate group into the staged home (iss
 	} finally {
 		removeGateHooks();
 		conn.kill();
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("connection start forwards extraBlockedNativeTools into the staged home hooks.json", async () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-acp-readonly-hooks-"));
+	const processDir = path.join(dir, "staging");
+	let notifyExit!: () => void;
+	const exited = new Promise<void>((resolve) => { notifyExit = resolve; });
+	const conn = new AcpConnection({
+		cwd: dir,
+		bin: process.execPath,
+		binArgs: [fileURLToPath(new URL("./helpers/fake-acp-server.mjs", import.meta.url))],
+		isolateHome: { geminiHome: path.join(dir, ".gemini"), parentDir: processDir },
+		extraBlockedNativeTools: () => extraBlockedNativeToolsForPi(["read", "bash", "grep", "find", "ls"]),
+		log: () => {},
+		onUpdate: () => {},
+		onExit: notifyExit,
+	});
+	try {
+		await conn.start();
+		const homeName = fs.readdirSync(processDir).find((name) => name.startsWith("acp-home-"));
+		assert.ok(homeName, "staged home must exist after start");
+		const hooks = JSON.parse(
+			fs.readFileSync(path.join(processDir, homeName, "config", "hooks.json"), "utf8"),
+		) as Record<string, { PreToolUse?: Array<{ matcher?: string }> }>;
+		const matched = new Set((hooks[BLOCKED_NATIVE_TOOLS_GROUP]?.PreToolUse?.[0]?.matcher ?? "").split("|"));
+		assert.equal(matched.has("edit_file"), true);
+		assert.equal(matched.has("write_file"), true);
+		assert.equal(matched.has("read_file"), false);
+		assert.equal(matched.has("run_command"), false);
+	} finally {
+		conn.kill();
+		await exited;
 		fs.rmSync(dir, { recursive: true, force: true });
 	}
 });
