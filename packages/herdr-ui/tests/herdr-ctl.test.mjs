@@ -40,7 +40,7 @@ test('snap then act, and the new ref is good while the old is not', async (t) =>
 test('what was replaced, moved or covered is refused and nothing is done', async (t) => {
   const s = stage(t), { ref } = await leads(s), code = async (...a) => (await s.ctl('act', ref, ...a)).error.code;
   assert.equal(await code('--mount', 'not-a-mount'), 'wrong_mount');
-  s.set({ overlays: ['t3-picker'] }); assert.equal(await code(), 'occluded_by_overlay'); s.set({ overlays: [] });
+  s.set({ overlays: ['nexus-picker'] }); assert.equal(await code(), 'occluded_by_overlay'); s.set({ overlays: [] });
   s.set({ born: '2' }); assert.equal(await code(), 'stale_ref'); s.set({ born: '1' });
   s.set({ mount: 'bbbbbb' }); assert.equal(await code(), 'stale_ref'); s.set({ mount: 'aaaaaa' });
   s.set({ label: 'Project leads' }); assert.equal(await code(), 'stale_ref');
@@ -61,7 +61,7 @@ test('a page still loading is waited for, and said to be loading if it goes on',
 test('a toast covers nothing', async (t) => {
   const s = stage(t, { overlays: ['toast', 'toast'] }), { ref } = await leads(s);
   assert.equal((await s.ctl('act', ref)).ok, true);
-  s.set({ overlays: ['toast', 't3-picker'] });
+  s.set({ overlays: ['toast', 'nexus-picker'] });
   assert.equal((await s.ctl('act', (await leads(s)).ref)).error.code, 'occluded_by_overlay');
 });
 
@@ -157,7 +157,7 @@ test('an act that was done stays done when the surface cannot be read afterwards
 test('a list that was not cut says so, and a cut one only says how to get the rest', async (t) => {
   const s = stage(t, { info: '3 of 8 listed' }), snap = async (...a) => (await s.text(['snap', 'inbox', ...a])).out;
   assert.match(await snap(), /^<ui-data>\ninbox \| 3 of 8 listed \| complete\n/);
-  s.set({ needs: ['t3-chrome'] }); assert.doesNotMatch(await snap('--timeout-ms', '200'), /complete/);
+  s.set({ needs: ['nexus-chrome'] }); assert.doesNotMatch(await snap('--timeout-ms', '200'), /complete/);
   s.set({ needs: undefined, rows: Array.from({ length: 900 }, () => 'y'.repeat(50)) });
   const cut = await snap();
   assert.doesNotMatch(cut, /complete/); assert.match(cut, /more: --all\n<\/ui-data>\n$/); assert.ok(cut.length <= 6100);

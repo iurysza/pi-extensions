@@ -1,7 +1,7 @@
 // What both versions must do alike, byte for byte. Each case is a world and the steps taken in it.
 const cp = (n) => String.fromCodePoint(n), many = (n, f) => Array.from({ length: n }, (_, i) => f(i));
 const row = (o) => ({ key: 'k', role: 'row', label: 'Row', value: null, rev: 'k', ...o });
-const inbox = (...elements) => ({ mods: { 't3-inbox': { mount: 'aaaaaa', elements } } });
+const inbox = (...elements) => ({ mods: { 'nexus-inbox': { mount: 'aaaaaa', elements } } });
 const snap = { argv: ['snap', 'inbox', '--json'] }, text = { argv: ['snap', 'inbox'] }, both = [snap, text];
 const usage = (...lists) => lists.flatMap((argv) => [{ argv }, { argv: [...argv, '--json'] }]);
 
@@ -18,7 +18,7 @@ export const CASES = [
   { name: 'a flag takes the next argument, whatever it is', steps: [snap, { argv: ['act', '@e1', '--mount', '--json'] }, { argv: ['--mount', 'x', 'act', '--json', '@e1'] }, { argv: ['fill', '@e1', '-h'] }, { argv: ['fill', '@e1', '--', '--json'] }] },
 
   { name: 'snap, both ways', steps: both },
-  { name: 'every part of a header', world: { overlays: ['toast', 'pick<er>', 'menu'], callerSpace: 'sp2', info: ' 3 of 8\nlisted ', needs: ['t3-chrome'], error: 'it <broke>' }, steps: both },
+  { name: 'every part of a header', world: { overlays: ['toast', 'pick<er>', 'menu'], callerSpace: 'sp2', info: ' 3 of 8\nlisted ', needs: ['nexus-chrome'], error: 'it <broke>' }, steps: both },
   { name: 'a caller that is nowhere', steps: [{ ...snap, env: { HC_TERMINAL_ID: 't9' } }, { ...snap, env: { HC_TERMINAL_ID: null, HC_SESSION: null } }] },
   { name: 'every part of a row', world: inbox(row({ label: '' }), row({ value: '' }), row({ value: 0 }), row({ value: -0.5 }), row({ value: 1e21 }), row({ value: 'v<' }), row({ value: true, count: 0, can: 'act' }), row({ value: false, count: 12 }),
     row({ role: 'a role that is much too long to show', detail: 'x'.repeat(200), cut: true, selected: true }), row({ role: '', detail: '' }), row({ can: 'fill', value: 'typed', cut: false, selected: false })), steps: [...both, { argv: ['actions', '--json'] }, { argv: ['actions', 'inbox'] }] },
@@ -35,11 +35,11 @@ export const CASES = [
 
   { name: 'loading, then ready', loose: true, world: { loadingFor: 500 }, steps: [snap] },
   { name: 'still loading', loose: true, world: { loadingFor: 60_000 }, steps: [{ argv: ['snap', '--timeout-ms', '1000'] }] },
-  { name: 'a needed mod answers', world: { needs: ['t3-chrome'], mods: { 't3-chrome': { mount: 'zzzzzz', info: 'chrome', elements: [row({ label: 'Bell', can: 'act', value: false })] } } }, steps: both },
-  { name: 'an unasked mod is left out', world: { mods: { 't3-chrome': { mount: 'zzzzzz', elements: [row({})] } } }, steps: [snap] },
+  { name: 'a needed mod answers', world: { needs: ['nexus-chrome'], mods: { 'nexus-chrome': { mount: 'zzzzzz', info: 'chrome', elements: [row({ label: 'Bell', can: 'act', value: false })] } } }, steps: both },
+  { name: 'an unasked mod is left out', world: { mods: { 'nexus-chrome': { mount: 'zzzzzz', elements: [row({})] } } }, steps: [snap] },
   { name: 'nothing shows', steps: ['inbox', 'project', 'panel', 'chats'].flatMap((s) => [{ argv: ['snap', s, '--timeout-ms', '150'], world: { silent: true } }]) },
   { name: 'the page in front', world: { front: 'any-mod' }, steps: [{ argv: ['snap', 'panel', '--json'] }, { argv: ['snap', 'panel'] }, { argv: ['snap', 'panel', '--json'], world: { front: 'quiet-mod' } }, { argv: ['snap', 'panel', '--json'], world: { front: 'not a mod' } }] },
-  { name: 'open', world: { mods: { 't3-tabs': { mount: 'tabs00', elements: [row({ key: 'page:project', label: 'project', value: false, can: 'act' })] } } }, steps: [{ argv: ['open', 'nowhere'] }, { argv: ['open', 'project', '--timeout-ms', '1000', '--json'] }] },
+  { name: 'open', world: { mods: { 'nexus-tabs': { mount: 'tabs00', elements: [row({ key: 'page:project', label: 'project', value: false, can: 'act' })] } } }, steps: [{ argv: ['open', 'nowhere'] }, { argv: ['open', 'project', '--timeout-ms', '1000', '--json'] }] },
 
   { name: 'act: toggle, on, off and already so', steps: [snap, { argv: ['act', '@e1', '--json'] }, { argv: ['act', '@e2', 'off'] }, { argv: ['act', '@e1', 'on', '--json'] }, { argv: ['act', '@e2', 'true'] }, { argv: ['act', '@e2', 'false', '--json'] }] },
   { name: 'fill', world: { field: '' }, steps: [snap, { argv: ['fill', '@e2', ' two <words> ', '--json'] }, { argv: ['fill', '@e3', '👑"\\'] }, { argv: ['fill', '@e4', '--', '--json'] }] },

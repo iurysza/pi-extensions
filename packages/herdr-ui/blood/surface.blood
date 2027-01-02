@@ -57,9 +57,9 @@ priv struct Row { key: str, rev: str, element: Element }
 /// The mods that answer for a surface. The first is its main one.
 priv fn mods_of(surface: str) -> Option<Vec<str>> {
     match surface {
-        "inbox" => .Some(["t3-inbox", "t3-chrome"])
-        "project" => .Some(["t3-project"])
-        "panel" => .Some(["t3-tabs"])
+        "inbox" => .Some(["nexus-inbox", "nexus-chrome"])
+        "project" => .Some(["nexus-project"])
+        "panel" => .Some(["nexus-tabs"])
         "chats" => .Some(["chats"])
         _ => .None
     }

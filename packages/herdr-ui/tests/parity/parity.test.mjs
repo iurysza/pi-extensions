@@ -95,11 +95,11 @@ both('D4: a malformed answer is said to be one', async (t, engine) => {
   const bad = [{ elements: 1 }, { elements: [{ key: 1, rev: 'x', value: null }] }, { elements: [{ key: 'k', rev: 'x', value: {} }] }, { mount: 7, elements: [] }, { born: 1, elements: [] }];
   for (const body of bad) {
     const said = JSON.stringify({ v: 1, mount: 'zzzzzz', born: '1', ...body });
-    const w = await world(t, { needs: ['t3-chrome'], mods: { 't3-chrome': JSON.stringify({ ...JSON.parse(said), mod: 't3-chrome' }) } });
-    assert.deepEqual(json(await w.run(engine, { argv: ['snap', '--json'] })).value.partial, ['t3-chrome gave a malformed answer'], said);
-    const main = await world(t, { mods: { 't3-inbox': JSON.stringify({ ...JSON.parse(said), mod: 't3-inbox' }) } });
+    const w = await world(t, { needs: ['nexus-chrome'], mods: { 'nexus-chrome': JSON.stringify({ ...JSON.parse(said), mod: 'nexus-chrome' }) } });
+    assert.deepEqual(json(await w.run(engine, { argv: ['snap', '--json'] })).value.partial, ['nexus-chrome gave a malformed answer'], said);
+    const main = await world(t, { mods: { 'nexus-inbox': JSON.stringify({ ...JSON.parse(said), mod: 'nexus-inbox' }) } });
     const r = json(await main.run(engine, { argv: ['snap', '--json'] }));
-    assert.deepEqual([r.error.code, r.error.message], ['unsupported', 't3-inbox gave a malformed answer']);
+    assert.deepEqual([r.error.code, r.error.message], ['unsupported', 'nexus-inbox gave a malformed answer']);
   }
 });
 
@@ -158,8 +158,8 @@ test('D8: here goes the same way as everything else', { skip }, async (t) => {
 });
 
 both('D9: half a character becomes U+FFFD', async (t, engine) => {
-  const el = (s) => `{"v":1,"mod":"t3-inbox","mount":"aaaaaa","born":"1","elements":[{"key":"k","role":"row","label":"${s}","value":null,"rev":"k"}]}`;
-  const w = await world(t, { mods: { 't3-inbox': el('a\\ud83db') } });
+  const el = (s) => `{"v":1,"mod":"nexus-inbox","mount":"aaaaaa","born":"1","elements":[{"key":"k","role":"row","label":"${s}","value":null,"rev":"k"}]}`;
+  const w = await world(t, { mods: { 'nexus-inbox': el('a\\ud83db') } });
   assert.equal(json(await w.run(engine, { argv: ['snap', '--json'] })).value.elements[0].label, 'a\ufffdb');
 });
 
@@ -215,7 +215,7 @@ test('one request sent four times at once is done once', { skip }, async (t) => 
 
 test('refs given out at the same time are never shared', { skip }, async (t) => {
   const elements = (n) => Array.from({ length: 20 }, (_, i) => ({ key: `${n}-${i}`, role: 'row', label: `${n}-${i}`, value: null, rev: `${n}-${i}` }));
-  const w = await world(t, { mods: { 't3-inbox': { mount: 'aaaaaa', elements: elements('a') }, chats: { mount: 'cccccc', elements: elements('b') }, 't3-project': { mount: 'pppppp', elements: elements('c') } } });
+  const w = await world(t, { mods: { 'nexus-inbox': { mount: 'aaaaaa', elements: elements('a') }, chats: { mount: 'cccccc', elements: elements('b') }, 'nexus-project': { mount: 'pppppp', elements: elements('c') } } });
   const all = await Promise.all(['inbox', 'chats', 'project', 'inbox', 'chats', 'project'].map((s, i) => w.start(i % 2 ? command : socket, { argv: ['snap', s, '--json'] }).done));
   const names = new Map();
   for (const r of all) for (const e of json(r).value.elements) { assert.ok(!names.has(e.ref) || names.get(e.ref) === e.label, e.ref); names.set(e.ref, e.label); }
@@ -227,7 +227,7 @@ test('refs given out at the same time are never shared', { skip }, async (t) => 
 both('nothing but reads and a mod\'s own ui command is ever asked', async (t, engine) => {
   const w = await world(t, { field: '' });
   for (const argv of [['snap'], ['actions'], ['act', '@e1'], ['fill', '@e2', 'x'], ['open', 'x'], ['snap', 'panel'], ['do', 'ls'], ['here'], ['do', 'tab.new'], ['do', 'pane.focus']]) await w.run(engine, { argv, world: { front: 'any-mod' } });
-  for (const q of w.requests()) assert.ok(['status', 'ls'].includes(q) || (['snap', 'act'].includes(q.op) && /^(t3-|chats|any-mod)/.test(q.do)), JSON.stringify(q));
+  for (const q of w.requests()) assert.ok(['status', 'ls'].includes(q) || (['snap', 'act'].includes(q.op) && /^(nexus-|chats|any-mod)/.test(q.do)), JSON.stringify(q));
 });
 
 test('a private folder that is not ours alone is refused or closed', { skip }, async (t) => {

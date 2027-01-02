@@ -28,10 +28,10 @@ export function answer(dir, verb, arg) {
   // Any mod can be given answers of its own, as they stand.
   if (s.mods?.[mod]) { for (const body of [s.mods[mod]].flat()) if (typeof body === 'string') create(`${q.dir}/text00.json`, body); else say(body.mount ?? 'mmmmmm', body); return yes; }
   if (mod === 'chats' && s.chats) return say('cccccc', { ...s.chats, pending: Date.now() < (s.loadingUntil ?? 0) });
-  if (mod === 't3-tabs' && s.front) return say('tabs00', { front: s.front, elements: [{ key: 'page:x', role: 'tab', label: 'x', value: true, rev: 'x', can: 'act' }] });
+  if (mod === 'nexus-tabs' && s.front) return say('tabs00', { front: s.front, elements: [{ key: 'page:x', role: 'tab', label: 'x', value: true, rev: 'x', can: 'act' }] });
   if (mod === 'any-mod') return say('any000', { elements: [{ key: 'l', role: 'row', label: 'A long label', value: null, cut: true, selected: true, rev: 'l' }] });
   if (mod === 'quiet-mod') return yes;
-  if (mod !== 't3-inbox' || s.gone) return no;
+  if (mod !== 'nexus-inbox' || s.gone) return no;
   if (s.silent) return yes;
 
   const el = { key: 'leads', role: 'checkbox', label: s.label, value: s.on, can: 'act', rev: `${s.label}${s.on}` };
