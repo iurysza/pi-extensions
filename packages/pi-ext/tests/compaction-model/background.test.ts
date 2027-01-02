@@ -3,10 +3,11 @@ import test from "node:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { contextLimit, settle, shouldPrepare, staleReason, type Job, type State } from "../../extensions/compaction-model/background.js";
+import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
+import { contextLimit, driftReason, maxPreparedKeptTokens, settle, shouldPrepare, staleReason, type Job, type State } from "../../extensions/compaction-model/background.js";
 import { createFileOps, fileLists, formatFileLists } from "../../extensions/compaction-model/prepare.js";
 import { runModels } from "../../extensions/compaction-model/run-models.js";
-import { customRequest, loadPrompt } from "../../extensions/compaction-model/summarize.js";
+import { AGY_CHUNK_MAX_CHARS, chunkCharLimit, customRequest, DEFAULT_CHUNK_MAX_CHARS, loadPrompt, splitConversationText, summarize } from "../../extensions/compaction-model/summarize.js";
 
 const job: Job = { tipId: "c", firstKeptEntryId: "b", startedAt: 0, startedTokens: 55_000 };
 const entry = (id: string, extra: object = { type: "message" }) => ({ id, ...extra }) as any;
@@ -72,12 +73,105 @@ test("a model that ignores its signal still times out, and an abort stops the li
   assert.deepEqual(tried, ["a/1"]);
 });
 
-test("a custom prompt covers history and split turn in one request", () => {
+test("a custom prompt puts instructions and previous summary before the conversation", () => {
   const user = (text: string) => ({ role: "user", content: text, timestamp: 1 }) as any;
   const preparation = { messagesToSummarize: [user("old turn")], turnPrefixMessages: [user("split turn")], previousSummary: "EARLIER" } as any;
   const text = customRequest(preparation, "MY PROMPT", "focus on tests");
   for (const part of ["EARLIER", "old turn", "split turn", "MY PROMPT", "Do not call any tool", "Additional focus: focus on tests"]) assert.ok(text.includes(part), part);
+  assert.ok(text.indexOf("MY PROMPT") < text.indexOf("<conversation>"), "prompt instructions must precede <conversation>");
+  assert.ok(text.indexOf("Do not call any tool") < text.indexOf("<conversation>"), "fixed rules must precede <conversation>");
+  assert.ok(text.indexOf("<previous-summary>") < text.indexOf("<conversation>"), "previous summary must precede <conversation>");
   assert.ok(!customRequest({ ...preparation, previousSummary: undefined }, "P").includes("previous-summary"));
+});
+
+test("stale background summary is rejected when keptTokens drifts far above keepRecentTokens (1M window bug)", () => {
+  // Reproduces the 266,781 keptTokens vs 8,000 keepRecentTokens bug on a 1M window.
+  assert.equal(maxPreparedKeptTokens(8_000), 40_000);
+  assert.equal(maxPreparedKeptTokens(20_000), 60_000);
+  assert.equal(driftReason(25_000, 8_000), undefined);
+  assert.match(driftReason(266_781, 8_000)!, /too many turns/);
+  // Manual /compact rejects a prepared summary leaving significantly more uncompacted than fresh preparation.
+  assert.equal(driftReason(10_000, 8_000, { manual: true, freshKeptTokens: 8_000 }), undefined);
+  assert.match(driftReason(25_000, 8_000, { manual: true, freshKeptTokens: 8_000 })!, /too many turns/);
+});
+
+test("chunkCharLimit uses tighter budget for agy than other providers", () => {
+  assert.equal(chunkCharLimit({ provider: "agy" } as any), AGY_CHUNK_MAX_CHARS);
+  assert.equal(chunkCharLimit({ provider: "claude-code" } as any), DEFAULT_CHUNK_MAX_CHARS);
+  assert.equal(chunkCharLimit({ provider: "agy" } as any, 500), 500);
+});
+
+test("splitConversationText chunks multi-message and oversized single-message conversations", () => {
+  const user = (text: string) => ({ role: "user", content: text, timestamp: 1 }) as any;
+  const msgs = [user("A".repeat(120)), user("B".repeat(120)), user("C".repeat(120))];
+  const chunks = splitConversationText(msgs, 180);
+  assert.equal(chunks.length, 3);
+  for (const chunk of chunks) assert.ok(chunk.length <= 180, `chunk len ${chunk.length}`);
+  assert.ok(chunks[0].includes("AAAA"));
+  assert.ok(chunks[2].includes("CCCC"));
+
+  // Single oversized message is sliced cleanly within maxChars.
+  const huge = [user("line1\n" + "X".repeat(250) + "\nline2")];
+  const sliced = splitConversationText(huge, 100);
+  assert.ok(sliced.length >= 3);
+  for (const chunk of sliced) assert.ok(chunk.length <= 100, `slice len ${chunk.length}`);
+});
+
+test("summarize performs rolling chunked summarization when conversation exceeds maxChunkChars", async () => {
+  const user = (text: string) => ({ role: "user", content: text, timestamp: 1 }) as any;
+  const calls: string[] = [];
+  const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
+  const fakeRegistry = {
+    getApiKeyAndHeaders: async () => ({ ok: true as const, apiKey: "k" }),
+    streamSimple: (_model: any, context: any) => {
+      const text = context.messages[0].content[0].text as string;
+      calls.push(text);
+      const out = createAssistantMessageEventStream();
+      const idx = calls.length;
+      const message = {
+        role: "assistant",
+        content: [{ type: "text", text: `SUMMARY-${idx}` }],
+        api: "fake",
+        provider: "agy",
+        model: "m",
+        stopReason: "stop",
+        timestamp: Date.now(),
+        usage: { input: 100, output: 20, cacheRead: 0, cacheWrite: 0, totalTokens: 120, cost },
+      } as any;
+      out.push({ type: "done", reason: "stop", message });
+      out.end();
+      return out;
+    },
+  } as any;
+
+  const preparation = {
+    messagesToSummarize: [user("FIRST-" + "a".repeat(120)), user("SECOND-" + "b".repeat(120)), user("THIRD-" + "c".repeat(120))],
+    turnPrefixMessages: [],
+    previousSummary: "SEED-SUMMARY",
+    firstKeptEntryId: "k",
+    isSplitTurn: false,
+    tokensBefore: 1000,
+    fileOps: createFileOps(),
+    settings: { enabled: true, reserveTokens: 1000, keepRecentTokens: 500 },
+  } as any;
+
+  const result = await summarize({
+    registry: fakeRegistry,
+    model: { id: "m", provider: "agy", api: "fake", reasoning: false } as any,
+    preparation,
+    prompt: "SUMMARIZE",
+    signal: new AbortController().signal,
+    sessionId: "s:compact",
+    maxChunkChars: 180,
+  });
+
+  assert.equal(calls.length, 3);
+  assert.ok(calls[0].includes("SEED-SUMMARY") && calls[0].includes("FIRST-"));
+  assert.ok(calls[1].includes("SUMMARY-1") && calls[1].includes("SECOND-"));
+  assert.ok(calls[2].includes("SUMMARY-2") && calls[2].includes("THIRD-"));
+  assert.equal(result.summary, "SUMMARY-3");
+  assert.equal(result.usage?.input, 300);
+  assert.equal(result.usage?.output, 60);
 });
 
 test("promptFile is read, and a missing one warns", () => {

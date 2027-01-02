@@ -78,6 +78,29 @@ export function keptTokens(branch: SessionEntry[], firstKeptEntryId: string): { 
   return { turns, system: system ? estimateTokens(system) : 0 };
 }
 
+/** Highest kept-turn token count allowed when reusing a prepared summary.
+ *  Prevents applying an hours-old summary on a large context window (e.g. 1M)
+ *  that would leave hundreds of thousands of tokens uncompacted. */
+export function maxPreparedKeptTokens(keepRecentTokens: number): number {
+  return Math.max(keepRecentTokens * 3, 40_000);
+}
+
+/** Why a prepared summary has drifted too far behind the live branch, or undefined when still fresh enough. */
+export function driftReason(
+  keptTurnTokens: number,
+  keepRecentTokens: number,
+  options?: { manual?: boolean; freshKeptTokens?: number },
+): string | undefined {
+  const cap = maxPreparedKeptTokens(keepRecentTokens);
+  if (keptTurnTokens > cap) return "too many turns added since summary was prepared";
+  if (options?.manual) {
+    const fresh = options.freshKeptTokens ?? 0;
+    const manualCap = Math.min(cap, Math.max(fresh * 2, keepRecentTokens * 2, 4_000));
+    if (keptTurnTokens > manualCap) return "too many turns added since summary was prepared";
+  }
+  return undefined;
+}
+
 /** Highest context size after compaction that does not trigger the next one at once. */
 export function contextLimit(contextWindow: number, hardPercent: number | undefined, compaction: { enabled: boolean; reserveTokens: number }): number {
   const hard = hardPercent === undefined ? contextWindow : (contextWindow * hardPercent) / 100;

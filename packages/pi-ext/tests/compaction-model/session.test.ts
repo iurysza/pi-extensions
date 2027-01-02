@@ -218,6 +218,29 @@ scenario("a summary that no longer fits is replaced by a fresh one",
     assert.equal(h.reports()[0].prepared, undefined);
   });
 
+scenario("a stale prepared summary is rejected on manual /compact even on a 1M context window",
+  () => ({ sizes: [1000, 56_000, 57_000, 58_000, 59_000, 60_000, 61_000], onTool: pause, answer: answerAll("STALE-OR-FRESH") }),
+  async (h) => {
+    // Expand the context window to 1M so the old `fits` check alone would accept a huge kept backlog.
+    h.session.agent.state.model = { ...h.session.agent.state.model, contextWindow: 1_000_000 };
+    await h.session.prompt("initial work");
+    await h.session.prompt("/compact-model prepare");
+    await until("ready", async () => /· ready ·/.test(await h.status()));
+    // Add many turns after the summary was prepared so keptTokens drifts far past keepRecentTokens (500).
+    for (let i = 0; i < 6; i++) {
+      h.session.sessionManager.appendMessage({
+        role: "user",
+        content: [{ type: "text", text: `extra turn ${i} ` + "z".repeat(4000) }],
+        timestamp: Date.now(),
+      } as any);
+    }
+    const callsBefore = h.summaries.length;
+    await h.session.compact();
+    assert.ok(h.summaries.length > callsBefore, "manual /compact must write a fresh summary instead of reusing the drifted one");
+    assert.equal(h.unused()[0].why, "too many turns added since summary was prepared");
+    assert.equal(h.reports()[0].prepared, undefined);
+  });
+
 scenario("the second model is used when the first fails",
   () => ({ sizes: [1000, 56_000, 75_000, 2000], onTool: pause, settings: { models: [{ model: "fake/sum" }, { model: "fake/sum2" }] },
     answer: (c) => { if (c.model === "sum") c.reply(new Error("502 relay")); else if (c.model === "sum2") c.reply("SECOND"); } }),

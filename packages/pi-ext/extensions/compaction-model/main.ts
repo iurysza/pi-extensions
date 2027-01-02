@@ -19,7 +19,7 @@ import {
   type ExtensionContext,
   type SessionBeforeCompactEvent,
 } from "@earendil-works/pi-coding-agent";
-import { contextLimit, keptTokens, latestCompaction, settle, shouldPrepare, staleReason, type Job, type State } from "./background.js";
+import { contextLimit, driftReason, keptTokens, latestCompaction, settle, shouldPrepare, staleReason, type Job, type State } from "./background.js";
 import { loadConfig, overridesPath, parseModelReference, readOverrides, SETTINGS_CHANGED_EVENT, type CompactionModelConfig, type LoadedConfig } from "./config.js";
 import { decorateSummary, firstUserText, overThreshold, stripAdditions } from "./policy.js";
 import { addDetails, createFileOps, fileLists, formatFileLists, prepareBranch, type Preparation } from "./prepare.js";
@@ -212,7 +212,9 @@ export default function compactionModel(pi: ExtensionAPI): void {
       return;
     }
     if (state.kind === "preparing" || state.kind === "ready") {
-      const stale = staleReason(state.job, ctx.sessionManager.getBranch());
+      const branch = ctx.sessionManager.getBranch();
+      const stale = staleReason(state.job, branch)
+        ?? (state.kind === "ready" ? driftReason(keptTokens(branch, state.job.firstKeptEntryId).turns, loaded.compaction.keepRecentTokens) : undefined);
       if (stale) drop(ctx, stale);
       else {
         ctx.ui.notify(state.kind === "ready" ? "The compaction summary is ready. The next compaction uses it." : "The compaction summary is already being prepared.", "info");
@@ -331,11 +333,21 @@ export default function compactionModel(pi: ExtensionAPI): void {
       const size = result.usage?.output || Math.ceil(result.text.length / 4);
       const contextWindow = ctx.getContextUsage()?.contextWindow ?? ctx.model?.contextWindow ?? 0;
       const fits = contextWindow <= 0 || kept.turns + kept.system + size < contextLimit(contextWindow, config.hardThresholdPercent, compaction);
-      if (fits) {
-        const waitedMs = Date.now() - waitStarted;
-        return apply(ctx, event, result, { reason, firstKeptEntryId: job.firstKeptEntryId, prepared: { agoMs: Date.now() - ready.readyAt, waitedMs } });
+      if (!fits) {
+        drop(ctx, "it no longer fits");
+      } else {
+        const keepRecent = event.preparation.settings?.keepRecentTokens ?? compaction.keepRecentTokens;
+        const freshKept = reason === "manual"
+          ? keptTokens(event.branchEntries, event.preparation.firstKeptEntryId).turns
+          : undefined;
+        const drift = driftReason(kept.turns, keepRecent, { manual: reason === "manual", freshKeptTokens: freshKept });
+        if (drift) {
+          drop(ctx, drift);
+        } else {
+          const waitedMs = Date.now() - waitStarted;
+          return apply(ctx, event, result, { reason, firstKeptEntryId: job.firstKeptEntryId, prepared: { agoMs: Date.now() - ready.readyAt, waitedMs } });
+        }
       }
-      drop(ctx, "it no longer fits");
     }
 
     let name = config.models[0].model;
@@ -380,9 +392,11 @@ export default function compactionModel(pi: ExtensionAPI): void {
     if (!loaded || !loaded.config.reasons.includes("threshold")) return;
     // Nothing would ever ask for the summary.
     if (!loaded.compaction.enabled && loaded.config.hardThresholdPercent === undefined) return;
-    // A summary for a branch the user left must not block a new one.
+    // A summary for a branch the user left, or one that has drifted far behind, must not block a new one.
     if (state.kind === "preparing" || state.kind === "ready") {
-      const stale = staleReason(state.job, ctx.sessionManager.getBranch());
+      const branch = ctx.sessionManager.getBranch();
+      const stale = staleReason(state.job, branch)
+        ?? (state.kind === "ready" ? driftReason(keptTokens(branch, state.job.firstKeptEntryId).turns, loaded.compaction.keepRecentTokens) : undefined);
       if (stale) drop(ctx, stale);
     }
     const usage = ctx.getContextUsage();
