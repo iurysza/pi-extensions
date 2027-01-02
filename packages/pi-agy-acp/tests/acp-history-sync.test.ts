@@ -117,15 +117,18 @@ describe("AcpHistorySync inputFor", () => {
 	});
 
 	it("hard-fails past the engine-side truncation band", () => {
-		// The engine accepts outbound frames past ~3.8MiB but SILENTLY
-		// truncates the resource there (probe-acp-frame 2026-11-24: a 4MiB
-		// block reported "truncated at 4002908 bytes"), so anything in the
-		// 3MiB..32MiB band would checkpoint content agy never read.
+		// Live probe on agy 1.6.6 (2027-01-02): antigravity-cli silently
+		// truncates combined prompt + embeddedContext text above ~189 KB
+		// (180,060 bytes lossless; 300,064 bytes -> <truncated 108661 bytes>),
+		// and also truncates full frames (with images) past ~3.8 MiB.
 		const under = new AcpHistorySync([user("hello", 1)], undefined);
-		expect(under.inputFor({ prompt: "x".repeat(2 * 1024 * 1024) }).prompt).toBeDefined();
-		const sync = new AcpHistorySync([user("hello", 1)], undefined);
-		const huge = "x".repeat(4 * 1024 * 1024);
-		expect(() => sync.inputFor({ prompt: huge })).toThrow(/compact/i);
+		expect(under.inputFor({ prompt: "x".repeat(150_000) }).prompt).toBeDefined();
+		const overText = new AcpHistorySync([user("hello", 1)], undefined);
+		expect(() => overText.inputFor({ prompt: "x".repeat(200_000) })).toThrow(/compact/i);
+		const overImages = new AcpHistorySync([user("hello", 1)], undefined);
+		expect(() =>
+			overImages.inputFor({ prompt: "hi", images: [{ data: "A".repeat(4 * 1024 * 1024), mimeType: "image/png" }] }),
+		).toThrow(/compact/i);
 	});
 });
 

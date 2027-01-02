@@ -23,7 +23,7 @@ import {
 	type SimpleStreamOptions,
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
-import { ToolRoundTrips, consumeActivity, createStreamSimple, sessionKey, type NativeDisplayEvent } from "../src/provider.js";
+import { ACP_DIGEST_MAX_CHARS, ACP_MAX_PROMPT_BYTES, ToolRoundTrips, consumeActivity, createStreamSimple, sessionKey, type NativeDisplayEvent } from "../src/provider.js";
 import { TurnDiffContext } from "../src/diff-render.js";
 import { SessionStore } from "../src/sessions.js";
 import type { TurnDriver, DriverTurnRequest } from "../src/driver-types.js";
@@ -236,10 +236,10 @@ test("streamSimple: the digest ships as a contextBlock, not inline", async () =>
 	}
 });
 
-test("streamSimple: the digest block is capped at 24k chars, newest kept", async () => {
-	// 24k per the 120k-char embeddedContext probe (scripts/probe-acp-context.mjs,
-	// 2026-11-24): the transport accepted it and the model recalled needles at
-	// both block extremities exactly. 40 foreign turns of ~1000 chars overflow it.
+test("streamSimple: the digest block is capped at ACP_DIGEST_MAX_CHARS, newest kept", async () => {
+	// 64k cap keeps full 30-45 KB compaction summaries intact while staying
+	// well under agy 1.6.6's 180k combined prompt+context budget. 80 foreign
+	// turns of ~1000 chars overflow it.
 	process.env.AGY_DIGEST = "1";
 	try {
 		const seen: { opts?: DriverTurnRequest } = {};
@@ -251,7 +251,7 @@ test("streamSimple: the digest block is capped at 24k chars, newest kept", async
 			roundTrips: new ToolRoundTrips(driver),
 		});
 		const msgs: unknown[] = [];
-		for (let i = 0; i < 40; i++) {
+		for (let i = 0; i < 80; i++) {
 			msgs.push({
 				role: "assistant",
 				provider: "claude",
@@ -273,13 +273,34 @@ test("streamSimple: the digest block is capped at 24k chars, newest kept", async
 		const text = seen.opts?.contextBlock?.text ?? "";
 		const body = text.slice(text.indexOf("[truncated]"));
 		assert.ok(text.includes("[truncated]"), "the over-cap digest marks its cut");
-		assert.ok(body.length <= 24_000, `digest body ${body.length} exceeds the 24k cap`);
-		assert.ok(body.length > 20_000, `digest body ${body.length} is far under the 24k cap`);
-		assert.ok(text.includes("turn-39-"), "the newest turn survives");
+		assert.ok(body.length <= ACP_DIGEST_MAX_CHARS, `digest body ${body.length} exceeds the ${ACP_DIGEST_MAX_CHARS} cap`);
+		assert.ok(body.length > ACP_DIGEST_MAX_CHARS - 4000, `digest body ${body.length} is far under the ${ACP_DIGEST_MAX_CHARS} cap`);
+		assert.ok(text.includes("turn-79-"), "the newest turn survives");
 		assert.ok(!text.includes("turn-0-"), "the oldest turn is cut first");
 	} finally {
 		delete process.env.AGY_DIGEST;
 	}
+});
+
+test("streamSimple: fails loudly before dispatch when ephemeral compaction prompt exceeds ACP_MAX_PROMPT_BYTES", async () => {
+	const seen: { opts?: DriverTurnRequest } = {};
+	const driver = capturingDriver(seen);
+	const streamSimple = createStreamSimple({
+		entries: [{ full: "gemini-3.6-flash", id: "gemini-flash", efforts: ["low", "medium", "high"] }],
+		store: new SessionStore(tmpStorePath()),
+		driver,
+		roundTrips: new ToolRoundTrips(driver),
+	});
+	const huge = `<conversation>\n${"x".repeat(ACP_MAX_PROMPT_BYTES + 10_000)}\n</conversation>`;
+	const stream = streamSimple(
+		{ ...model, id: "gemini-flash" },
+		normalizeContext({ systemPrompt: "You summarise conversations.", messages: [{ role: "user", content: huge, timestamp: Date.now() }] } as never),
+		{ cwd: process.cwd(), cacheRetention: "none" } as unknown as SimpleStreamOptions,
+	);
+	const result = await stream.result();
+	assert.equal(seen.opts, undefined, "oversized prompt must never be sent to agy acp");
+	assert.equal(result.stopReason, "error");
+	assert.match(result.errorMessage ?? "", /lossless text budget|180000|189 KB/i);
 });
 
 // Fixed timestamps for the multi-turn handoff tests: the boundary

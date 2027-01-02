@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import { test } from "vitest";
 import type { Message, Usage } from "@earendil-works/pi-ai";
 import {
+	ACP_DIGEST_MAX_CHARS,
 	boundaryFingerprint,
 	buildContextDigest,
 	buildContextDigestResult,
@@ -222,15 +223,24 @@ test("a second compaction re-arms delivery and restarts the window (pi shape)", 
 	assert.doesNotMatch(digest, /middle/);
 });
 
-test("an oversized compaction summary is clamped to the digest budget", () => {
-	// A 30KB summary plus an 8000-char cap used to ship a 30KB digest. The
-	// summary must clamp to the cap, head-kept, with a truncation marker.
-	const big = compaction("S".repeat(30_000) + " tail gist");
+test("an oversized compaction summary is clamped to the digest budget keeping head and tail", () => {
+	// An oversized summary must clamp to the cap while preserving both the
+	// head (Session Intent / architecture) and the tail (Next Steps /
+	// Immediate Next Actions) with a truncation marker in the middle.
+	const big = compaction("HEAD-INTENT-" + "S".repeat(30_000) + "\n## Immediate Next Actions\nTAIL-NEXT-STEPS");
 	const digest = buildContextDigest([big, user("now")], 0, { maxChars: 5000 });
 	assert.ok(digest.length <= 5000, `digest length ${digest.length} exceeds cap 5000`);
 	assert.match(digest, /\[truncated\]/);
-	assert.ok(digest.includes("S".repeat(100)), "summary head must be kept");
-	assert.doesNotMatch(digest, /tail gist/);
+	assert.ok(digest.includes("HEAD-INTENT-"), "summary head must be kept");
+	assert.ok(digest.includes("TAIL-NEXT-STEPS"), "summary tail must be kept");
+});
+
+test("a 40 KB compaction summary survives intact under ACP_DIGEST_MAX_CHARS", () => {
+	const summary = "## Session Intent\n" + "A".repeat(40_000) + "\n## Immediate Next Actions\nSHIP-IT";
+	const digest = buildContextDigest([compaction(summary), user("now")], 0, { maxChars: ACP_DIGEST_MAX_CHARS });
+	assert.ok(digest.includes("## Session Intent"));
+	assert.ok(digest.includes("SHIP-IT"));
+	assert.doesNotMatch(digest, /\[truncated\]/);
 });
 
 test("one oversized toolResult keeps earlier turns visible (issue #25)", () => {

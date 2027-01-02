@@ -41,9 +41,21 @@ const HISTORY_URI = "urn:pi-bridge:history:v1";
 const FRAME_MARGIN_BYTES = 2048;
 // The engine ACCEPTS outbound frames past ~3.8MiB but silently truncates
 // the resource there (probe-acp-frame 2026-11-24: "truncated at 4002908
-// bytes" on a 4MiB block), so the lossless budget sits safely below the
-// truncation point - well under frame-guard's 32MiB inbound cap.
+// bytes" on a 4MiB block), so the lossless frame budget (which includes
+// base64 images) sits safely below the frame cap.
 const OUTBOUND_FRAME_BUDGET_BYTES = 3 * 1024 * 1024;
+// Live probe on agy 1.6.6 (scripts/probe-acp-context.mjs, 2027-01-02):
+// antigravity-cli concatenates all ACP prompt blocks (both embeddedContext
+// resource blocks AND text blocks) into one <USER_REQUEST> payload and
+// silently truncates the combined text above ~189-191 KB with
+// `<truncated N bytes>`, destroying trailing context and instructions
+// (180,060 bytes: lossless start+end recall; 300,064 bytes: `<truncated
+// 108661 bytes>`, end recall failed and prompt text after resource lost).
+export const ACP_MAX_PROMPT_BYTES = 180_000;
+
+export function outboundPromptTextBytes(prompt: string, contextBlock?: { text: string }): number {
+	return Buffer.byteLength(prompt, "utf8") + (contextBlock ? Buffer.byteLength(contextBlock.text, "utf8") : 0);
+}
 
 export class AcpHistorySync {
 	#coordinator: SessionSyncCoordinator;
@@ -152,6 +164,12 @@ export class AcpHistorySync {
 		const input: SyncInput = { prompt: request.prompt, ...(images.length ? { images } : {}) };
 		if (this.#plan.history.length > 0 && this.#plan.embeddedContext) {
 			input.contextBlock = { uri: HISTORY_URI, text: this.#plan.embeddedContext };
+		}
+		const textBytes = outboundPromptTextBytes(input.prompt, input.contextBlock);
+		if (textBytes > ACP_MAX_PROMPT_BYTES) {
+			throw new OutboundFrameBudgetError(
+				`history-sync input exceeds the outbound frame budget (${textBytes} text bytes > ${ACP_MAX_PROMPT_BYTES} lossless limit; agy acp silently truncates combined prompt + context above ~189 KB); compact the session to shrink history, shorten the prompt, or use another model`,
+			);
 		}
 		const bytes = Buffer.byteLength(JSON.stringify(input)) + FRAME_MARGIN_BYTES;
 		if (bytes > OUTBOUND_FRAME_BUDGET_BYTES) {

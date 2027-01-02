@@ -48,7 +48,8 @@ import { HOLD_TIMEOUT, PeekableHandle } from "./replay/peek.js";
 const REPLAY_TEXT_QUIET_MS = 1500;
 import { ReplayTurn, type ReplaySink } from "./replay/turn.js";
 import { toAgyEffort, type AgyModelEntry } from "./models.js";
-import { AcpHistorySync, OutboundFrameBudgetError } from "./acp/history-sync.js";
+import { ACP_MAX_PROMPT_BYTES, AcpHistorySync, OutboundFrameBudgetError, outboundPromptTextBytes } from "./acp/history-sync.js";
+export { ACP_MAX_PROMPT_BYTES };
 import { SessionStore } from "./sessions.js";
 import { detectQuotaNotice, quotaErrorMessage } from "./quota-notice.js";
 import { redactText } from "./redact.js";
@@ -455,11 +456,11 @@ export interface DigestOptions {
 /** Soft cap on the digest body when no tighter budget applies. */
 const DIGEST_MAX_CHARS = 8000;
 
-/** Digest cap: the embeddedContext transport carried a 120k-char probe
- *  block with exact needle recall at both block extremities
- *  (scripts/probe-acp-context.mjs, 2026-11-24), so 24k is transport-safe
- *  and shrinks the newest-first partial-render hole. */
-const ACP_DIGEST_MAX_CHARS = 24_000;
+/** Digest cap: verified lossless up to 180k combined bytes on agy 1.6.6
+ *  (scripts/probe-acp-context.mjs, 2027-01-02). 64k chars keeps full
+ *  30-45 KB compaction summaries intact on handoff while leaving ~116 KB
+ *  headroom for the system prompt and user prompt under ACP_MAX_PROMPT_BYTES. */
+export const ACP_DIGEST_MAX_CHARS = 64_000;
 
 /** role:timestamp fingerprint of the message a watermark points at (the
 	 digest boundary). A transcript mutated under the stored count (/tree,
@@ -603,17 +604,25 @@ export function buildContextDigestResult(
 		}
 	}
 
-	// Assemble. The compaction summary is clamped to the budget (head kept:
-	// a summary reads top-down, and an oversized one must not push a
-	// stream-json turn over the silent-drop cap). The DELTA is truncated from
-	// the newest end backward when over budget: recent context matters more
-	// for continuity than older detail, so drop the oldest delta first. If
-	// even the newest single item exceeds the budget, keep its tail slice.
+	// Assemble. When the compaction summary exceeds the budget, keep both head
+	// (~65%: session intent, architecture, completed work) and tail (~35%:
+	// current state, next steps, immediate actions) so handoff never drops the
+	// tail sections. The DELTA is truncated from the newest end backward when
+	// over budget: recent context matters more for continuity than older
+	// detail, so drop the oldest delta first. If even the newest single item
+	// exceeds the budget, keep its tail slice.
 	const SEP = "\n\n";
 	const MARKER = "[truncated]";
 	if (summaryPart && maxChars > 0 && summaryPart.length > maxChars) {
-		const room = Math.max(0, maxChars - MARKER.length - 1);
-		summaryPart = `${summaryPart.slice(0, room)}\n${MARKER}`;
+		const cutMarker = `\n${MARKER}\n`;
+		const room = maxChars - cutMarker.length;
+		if (room <= 0) {
+			summaryPart = summaryPart.slice(0, maxChars);
+		} else {
+			const tailLen = Math.floor(room * 0.35);
+			const headLen = room - tailLen;
+			summaryPart = `${summaryPart.slice(0, headLen)}${cutMarker}${tailLen > 0 ? summaryPart.slice(-tailLen) : ""}`;
+		}
 	}
 	let delta = deltaParts.join(SEP);
 	let oldestKept = partIdx.length > 0 ? partIdx[0] : end;
@@ -2418,6 +2427,20 @@ const digestDropped = false;
 				: buildFullPrompt(sysPrompt, embeddedDigest ? "" : digestFinal, deliveredPrompt, { codemodeOnly: codemodeNote, codemodeDirect, acpToolsDirect, nativeTools }) +
 					(freshLate ? `\n\n${buildLateResultPrompt(late)}` : ""));
 		if (!syncTurn) {
+			const contextBlock = embeddedDigest
+				? {
+						uri: `urn:pi-bridge:context-digest/${messageCount}`,
+						text: `${DIGEST_PREAMBLE}\n\n${embeddedDigest}`,
+					}
+				: undefined;
+			const promptBytes = outboundPromptTextBytes(fullPrompt, contextBlock);
+			if (promptBytes > ACP_MAX_PROMPT_BYTES) {
+				for (const l of late) if (l.callId) deps.roundTrips.unclaim(l.callId);
+				const msg = `Prompt exceeds Antigravity's lossless text budget (${promptBytes} bytes > ${ACP_MAX_PROMPT_BYTES} bytes; agy acp silently truncates combined prompt + context above ~189 KB). Shorten the prompt, compact the session, or use another model.`;
+				deps.log?.("turn-error", { reason: "prompt-budget-exceeded", bytes: promptBytes, limit: ACP_MAX_PROMPT_BYTES, ephemeral }, "error");
+				finalize(stream, blocks, "error", msg);
+				return;
+			}
 			try {
 				handle = await deps.driver.run({
 					cwd,
@@ -2431,12 +2454,7 @@ const digestDropped = false;
 					prompt: fullPrompt,
 					images: runImages.length > 0 ? runImages : undefined,
 						fallback: acpFallback,
-					contextBlock: embeddedDigest
-						? {
-								uri: `urn:pi-bridge:context-digest/${messageCount}`,
-								text: `${DIGEST_PREAMBLE}\n\n${embeddedDigest}`,
-							}
-						: undefined,
+					contextBlock,
 					signal: options?.signal,
 				});
 				if (!ephemeral) handoffRuntime?.mode.set(key, "digest");
